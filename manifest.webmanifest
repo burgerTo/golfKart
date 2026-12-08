@@ -1,0 +1,21 @@
+{
+  "name": "Golf Plus Kart — Der Ultimative Sonntagsfahrer",
+  "short_name": "Golf Plus Kart",
+  "description": "Der ultimative Sonntagsfahrer-Simulator im VW Golf Plus mit gelbem Regenschirm!",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#67b7f7",
+  "theme_color": "#0f172a",
+  "lang": "de",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "./assets/driver-comic.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

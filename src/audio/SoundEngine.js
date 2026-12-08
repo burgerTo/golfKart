@@ -1,0 +1,408 @@
+const NOTE_FREQ = {
+  F1: 43.65, G1: 49.00, A1: 55.00,
+  C2: 65.41, D2: 73.42, E2: 82.41, F2: 87.31, G2: 98.00, A2: 110.00, B2: 123.47,
+  C3: 130.81, D3: 146.83, E3: 164.81, F3: 174.61, G3: 196.00, A3: 220.00, B3: 246.94,
+  C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.00, A4: 440.00, B4: 493.88,
+  C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.00,
+};
+
+// 8-bar cheerful German "Sonntagsfahrer" Schlager-Polka progression (1 bar = 8 eighth-note steps)
+const BARS = [
+  { bass1: 'C2', bass2: 'G1', chord: ['C4', 'E4', 'G4'] },
+  { bass1: 'C2', bass2: 'G1', chord: ['C4', 'E4', 'G4'] },
+  { bass1: 'G1', bass2: 'D2', chord: ['B3', 'D4', 'F4', 'G4'] },
+  { bass1: 'G1', bass2: 'D2', chord: ['B3', 'D4', 'F4', 'G4'] },
+  { bass1: 'F2', bass2: 'C2', chord: ['C4', 'F4', 'A4'] },
+  { bass1: 'C2', bass2: 'G1', chord: ['C4', 'E4', 'G4'] },
+  { bass1: 'G1', bass2: 'D2', chord: ['B3', 'D4', 'F4', 'G4'] },
+  { bass1: 'C2', bass2: 'G1', chord: ['C4', 'E4', 'G4'] },
+];
+
+// 64 eighth-note steps of sunny accordion / brass Schlager melody
+const MELODY = [
+  // Bar 1 (C): bouncy pickup & cheer
+  'G4', null, 'E4', 'G4', 'C5', null, 'G4', null,
+  // Bar 2 (C): playful climb
+  'A4', 'G4', 'E4', 'C4', 'E4', null, 'G4', null,
+  // Bar 3 (G7): classic Schlager turn
+  'F4', null, 'D4', 'F4', 'B4', null, 'G4', null,
+  // Bar 4 (G7): bouncy answer
+  'A4', 'G4', 'F4', 'D4', 'G4', null, null, null,
+  // Bar 5 (F): sunny chorus lift!
+  'A4', null, 'C5', 'A4', 'F4', null, 'A4', null,
+  // Bar 6 (C): carefree cruising
+  'G4', null, 'C5', 'G4', 'E4', null, 'G4', null,
+  // Bar 7 (G7): cheeky polka cadence
+  'F4', 'E4', 'D4', 'F4', 'A4', 'G4', 'F4', 'D4',
+  // Bar 8 (C): triumphant Sunday-driver resolution!
+  'C4', null, 'E4', 'G4', 'C5', null, null, null,
+];
+
+export class SoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.muted = false;
+    this.engineOsc = null;
+    this.engineGain = null;
+    this.running = false;
+
+    // Golf Plus "Radio Sonntagshausen" Schlager-Polka music state
+    this.musicGain = null;
+    this.musicPlaying = false;
+    this.musicTimer = null;
+    this.nextStepTime = 0;
+    this.currentStep = 0;
+    this.noiseBuffer = null;
+  }
+
+  init() {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') this.ctx.resume();
+      return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    this.ctx = new AudioCtx();
+
+    // Gentle Golf Plus 1.6 FSI engine hum
+    this.engineOsc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    this.engineGain = this.ctx.createGain();
+
+    this.engineOsc.type = 'sawtooth';
+    this.engineOsc.frequency.value = 55;
+    filter.type = 'lowpass';
+    filter.frequency.value = 180;
+    this.engineGain.gain.value = 0;
+
+    this.engineOsc.connect(filter);
+    filter.connect(this.engineGain);
+    this.engineGain.connect(this.ctx.destination);
+    this.engineOsc.start();
+
+    // Master bus for Golf Plus driving music
+    this.musicGain = this.ctx.createGain();
+    this.musicGain.gain.value = 0;
+    this.musicGain.connect(this.ctx.destination);
+
+    // Pre-generate short white noise buffer for brushed snare / tambourine
+    const len = Math.floor(this.ctx.sampleRate * 0.08);
+    this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = this.noiseBuffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    }
+  }
+
+  setMuted(mute) {
+    this.muted = mute;
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      if (this.engineGain) {
+        this.engineGain.gain.setTargetAtTime(0, now, 0.05);
+      }
+      if (this.musicGain) {
+        this.musicGain.gain.setTargetAtTime(
+          this.muted || !this.musicPlaying ? 0 : 0.34,
+          now,
+          0.06
+        );
+      }
+    }
+  }
+
+  startMusic() {
+    this.init();
+    if (!this.ctx || !this.musicGain) return;
+    if (this.musicPlaying) return;
+
+    this.musicPlaying = true;
+    this.currentStep = 0;
+    this.nextStepTime = this.ctx.currentTime + 0.06;
+
+    const targetVol = this.muted ? 0 : 0.34;
+    this.musicGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.18);
+
+    const stepDur = 60 / 122 / 2; // 122 BPM eighth notes
+    this.musicTimer = setInterval(() => {
+      if (!this.ctx || !this.musicPlaying) return;
+      while (this.nextStepTime < this.ctx.currentTime + 0.16) {
+        this.scheduleMusicStep(this.currentStep, this.nextStepTime, stepDur);
+        this.nextStepTime += stepDur;
+        this.currentStep = (this.currentStep + 1) % MELODY.length;
+      }
+    }, 45);
+  }
+
+  stopMusic() {
+    this.musicPlaying = false;
+    if (this.musicTimer) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    if (this.musicGain && this.ctx) {
+      this.musicGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.15);
+    }
+  }
+
+  scheduleMusicStep(step, t, stepDur) {
+    if (this.muted || !this.ctx || !this.musicGain) return;
+    const barIdx = Math.floor(step / 8);
+    const beatStep = step % 8; // 0..7 eighth-note slots per bar
+    const bar = BARS[barIdx];
+
+    // 1. Tuba Oom-Pah bass on beats 1 (0) and 3 (4)
+    if (beatStep === 0 || beatStep === 4) {
+      const freq = NOTE_FREQ[beatStep === 0 ? bar.bass1 : bar.bass2];
+      this.playTubaNote(freq, t, stepDur * 1.45);
+      this.playKick(t);
+    }
+
+    // 2. Cheerful Accordion offbeat chord stabs ("-ta-ta") on beats 2 (2) and 4 (6)
+    if (beatStep === 2 || beatStep === 6) {
+      this.playAccordionChord(bar.chord, t, stepDur * 0.82);
+      this.playBrushSnare(t);
+    }
+
+    // 3. Sunny Schlager Accordion/Brass lead melody
+    const noteName = MELODY[step];
+    if (noteName && NOTE_FREQ[noteName]) {
+      // Sustain slightly longer if the next slot is a rest
+      const nextIsRest = MELODY[(step + 1) % MELODY.length] === null;
+      const dur = nextIsRest ? stepDur * 1.7 : stepDur * 0.9;
+      this.playAccordionLead(NOTE_FREQ[noteName], t, dur);
+    }
+  }
+
+  playTubaNote(freq, t, dur) {
+    const osc = this.ctx.createOscillator();
+    const filter = this.ctx.createBiquadFilter();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(freq, t);
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(260, t);
+    filter.frequency.exponentialRampToValueAtTime(140, t + dur);
+
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.24, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.musicGain);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  }
+
+  playAccordionChord(notes, t, dur) {
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 1650;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.075, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    filter.connect(gain);
+    gain.connect(this.musicGain);
+
+    for (const n of notes) {
+      const f = NOTE_FREQ[n];
+      if (!f) continue;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f, t);
+      osc.connect(filter);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+  }
+
+  playAccordionLead(freq, t, dur) {
+    // Classic German Musette/Accordion sound: two slightly detuned reeds through a warm lowpass filter
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2200, t);
+    filter.Q.value = 1.2;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
+    gain.gain.setValueAtTime(0.095, t + Math.max(0.03, dur - 0.05));
+    gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
+
+    filter.connect(gain);
+    gain.connect(this.musicGain);
+
+    for (const detuneCents of [-7, 7]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.detune.setValueAtTime(detuneCents, t);
+      osc.connect(filter);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+    }
+  }
+
+  playKick(t) {
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(115, t);
+    osc.frequency.exponentialRampToValueAtTime(42, t + 0.09);
+    gain.gain.setValueAtTime(0.22, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    osc.connect(gain);
+    gain.connect(this.musicGain);
+    osc.start(t);
+    osc.stop(t + 0.12);
+  }
+
+  playBrushSnare(t) {
+    if (!this.noiseBuffer) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = 2600;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.075, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.musicGain);
+    src.start(t);
+  }
+
+  toggleMute() {
+    this.setMuted(!this.muted);
+    return this.muted;
+  }
+
+  updateEngine(speedKmh, active) {
+    if (!this.ctx || !this.engineOsc || !this.engineGain) return;
+    const now = this.ctx.currentTime;
+    if (this.muted || !active) {
+      this.engineGain.gain.setTargetAtTime(0, now, 0.08);
+      return;
+    }
+    const targetFreq = 48 + Math.min(speedKmh, 70) * 1.45;
+    const targetVol = 0.025 + Math.min(speedKmh / 60, 1) * 0.032;
+    this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.06);
+    this.engineGain.gain.setTargetAtTime(targetVol, now, 0.06);
+  }
+
+  playBlinkerTick(high = true) {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(high ? 1150 : 860, now);
+    gain.gain.setValueAtTime(0.035, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.035);
+  }
+
+  playHorn(pitchScale = 1.0) {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dur = 0.24 + Math.random() * 0.14;
+    // Classic European dual-tone car horn (major third)
+    const freqs = [395 * pitchScale, 495 * pitchScale];
+    for (const f of freqs) {
+      const osc = this.ctx.createOscillator();
+      const filter = this.ctx.createBiquadFilter();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f, now);
+      filter.type = 'bandpass';
+      filter.frequency.value = f * 2;
+      filter.Q.value = 1.8;
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.02);
+      gain.gain.setValueAtTime(0.055, now + dur - 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + dur + 0.02);
+    }
+  }
+
+  playUmbrellaWhoosh() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const bufferSize = Math.floor(this.ctx.sampleRate * 0.28);
+    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
+    }
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(900, now);
+    filter.frequency.exponentialRampToValueAtTime(260, now + 0.26);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.27);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    noise.start(now);
+  }
+
+  playBonus(type = 'small') {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes =
+      type === 'big'
+        ? [523.25, 659.25, 783.99, 1046.5]
+        : type === 'medium'
+        ? [587.33, 880.0]
+        : [783.99, 987.77];
+
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.065;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.09, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+  }
+
+  playCountdown(go = false) {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(go ? 880 : 440, now);
+    const dur = go ? 0.42 : 0.18;
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+}

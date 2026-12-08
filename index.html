@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Golf Plus Kart" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="./assets/driver-comic.png" />
+  <title>Golf Plus Kart — Der Ultimative Sonntagsfahrer</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.min.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- In-Game Mario-Kart Style HUD -->
+    <div id="hud" class="hidden">
+      <!-- Top-Left: Score & Multiplier -->
+      <div class="hud-panel hud-score">
+        <div class="score-label">GOLF-PLUS-PUNKTE</div>
+        <div class="score-value" id="hud-score">0</div>
+        <div class="multiplier-pill" id="hud-multiplier">STAU ×1</div>
+      </div>
+
+      <!-- Top-Center: Rearview Mirror + Traffic Jam Counter -->
+      <div class="hud-rearview">
+        <div class="rearview-frame">
+          <div class="rearview-label">RÜCKSPIEGEL</div>
+          <canvas id="rearview-canvas" width="260" height="84"></canvas>
+          <div class="stau-badge" id="hud-stau">Stau: 0 Autos</div>
+        </div>
+      </div>
+
+      <!-- Top-Right: Timer & Audio -->
+      <div class="hud-panel hud-timer">
+        <div class="timer-label">SONNTAGSFAHRT</div>
+        <div class="timer-value" id="hud-timer">02:00</div>
+        <button id="btn-mute" class="mute-btn" title="Ton an/aus (M)">🔊 Ton</button>
+      </div>
+
+      <!-- Center: Live Bonus Popups & Countdown -->
+      <div id="popup-feed"></div>
+      <div id="countdown-overlay" class="hidden"></div>
+      <div id="zone-banner" class="hidden"></div>
+
+      <!-- Bottom-Left: Driver Portrait + Active Statuses -->
+      <div class="hud-driver">
+        <div class="driver-avatar-wrap" id="driver-avatar-wrap">
+          <img src="./assets/driver-comic.png" alt="Fahrer" class="driver-avatar" />
+          <div class="driver-mood" id="driver-mood">😌</div>
+        </div>
+        <div class="status-chips" id="status-chips"></div>
+      </div>
+
+      <!-- Bottom-Right: Speedometer, Blinkers & Umbrella Airbrake -->
+      <div class="hud-panel hud-dash">
+        <div class="blinkers-row">
+          <span class="blinker-arrow" id="hud-blink-left" title="Blinker links (Q)">◀</span>
+          <span class="umbrella-indicator" id="hud-umbrella" title="Regenschirm-Bremse (Leertaste)">☂️</span>
+          <span class="blinker-arrow" id="hud-blink-right" title="Blinker rechts (E)">▶</span>
+        </div>
+        <div class="speed-display">
+          <span id="hud-speed">0</span>
+          <span class="speed-unit">km/h</span>
+        </div>
+        <div class="speed-bar-track">
+          <div class="speed-bar-fill" id="hud-speed-bar"></div>
+        </div>
+      </div>
+
+      <!-- Mobile Touch Controls (auto-shown on touch devices) -->
+      <div id="touch-controls" aria-label="Touch-Steuerung">
+        <div class="touch-left-cluster">
+          <div class="touch-blinker-row">
+            <button type="button" id="touch-blink-left" class="touch-mini-btn" aria-label="Blinker links">◀ 💡</button>
+            <button type="button" id="touch-blink-right" class="touch-mini-btn" aria-label="Blinker rechts">💡 ▶</button>
+          </div>
+          <div class="touch-steer-row">
+            <button type="button" id="touch-left" class="touch-btn touch-steer" aria-label="Links lenken">◀</button>
+            <button type="button" id="touch-right" class="touch-btn touch-steer" aria-label="Rechts lenken">▶</button>
+          </div>
+        </div>
+
+        <div class="touch-right-cluster">
+          <button type="button" id="touch-autogas" class="touch-autogas-pill active" aria-label="Auto-Gas umschalten">⚡ Auto-Gas: AN</button>
+          <div class="touch-action-row">
+            <button type="button" id="touch-brake" class="touch-btn touch-pedal touch-brake" aria-label="Bremsen">BREMSE</button>
+            <button type="button" id="touch-umbrella" class="touch-btn touch-umbrella" aria-label="Regenschirm-Bremse">
+              <span class="touch-umbrella-icon">☂️</span>
+              <span class="touch-umbrella-label">SCHIRM</span>
+            </button>
+            <button type="button" id="touch-gas" class="touch-btn touch-pedal touch-gas" aria-label="Gas geben">GAS</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Portrait Rotate Prompt (Touch Devices) -->
+    <div id="rotate-overlay" class="rotate-overlay" aria-live="polite">
+      <div class="rotate-card">
+        <div class="rotate-icon">📱🔄</div>
+        <h2>Bitte Handy quer drehen!</h2>
+        <p>Im Querformat hast du die beste Sicht auf die Mittelspur &amp; deinen Stau.</p>
+        <button type="button" id="btn-dismiss-rotate" class="rotate-dismiss-btn">Trotzdem hochkant spielen</button>
+      </div>
+    </div>
+
+    <!-- Title / Start Overlay -->
+    <div id="overlay-start" class="overlay">
+      <div class="card start-card">
+        <div class="title-badge">VW GOLF PLUS EDITION</div>
+        <h1 class="game-title">GOLF PLUS KART</h1>
+        <p class="game-subtitle">Der Ultimative Sonntagsfahrer</p>
+
+        <div class="hero-row">
+          <div class="hero-portrait">
+            <img src="./assets/driver-comic.png" alt="Golf Plus Fahrer" />
+            <span class="hero-umbrella-badge">☂️</span>
+          </div>
+          <div class="rules-list">
+            <div class="rule-item">🚗 <strong>Stau-Chef:</strong> Blockiere Überholer — jedes Auto im Stau erhöht deinen Multiplikator!</div>
+            <div class="rule-item">🚦 <strong>Ampel-Rebell:</strong> Bei <strong>GRÜN</strong> warten, bei <strong>ROT</strong> durchfahren!</div>
+            <div class="rule-item">🐌 <strong>Schleich-Kurve:</strong> In markierten Kurven unter 15 km/h bremsen!</div>
+            <div class="rule-item">☂️ <strong>Regenschirm-Bremse:</strong> Mit <code>Leertaste</code> Schirm aufspannen &amp; Drängler schocken!</div>
+            <div class="rule-item">💡 <strong>Dauerblinker &amp; Mittelspur:</strong> Blinker anlassen (<code>Q</code>/<code>E</code>) &amp; schön auf der Mittellinie bleiben!</div>
+          </div>
+        </div>
+
+        <div class="controls-bar controls-desktop">
+          <span><kbd>↑</kbd><kbd>↓</kbd><kbd>←</kbd><kbd>→</kbd> Fahren</span>
+          <span><kbd>Space</kbd> Regenschirm-Bremse</span>
+          <span><kbd>Q</kbd> / <kbd>E</kbd> Blinker</span>
+          <span><kbd>M</kbd> Ton</span>
+        </div>
+        <div class="controls-bar controls-mobile">
+          <span>◀ ▶ Lenken</span>
+          <span>⚡ Auto-Gas an</span>
+          <span>☂️ Schirm-Bremse</span>
+          <span>💡 Blinker antippen</span>
+        </div>
+
+        <div class="highscore-line" id="start-highscore">Bestwert: 0 Punkte</div>
+        <button id="btn-start" class="primary-btn">SONNTAGSFAHRT STARTEN!</button>
+      </div>
+    </div>
+
+    <!-- Results / Game Over Overlay -->
+    <div id="overlay-results" class="overlay hidden">
+      <div class="card results-card">
+        <div class="title-badge">SONNTAGSFAHRT BEENDET</div>
+        <h2 class="results-rank" id="res-rank">SONNTAGSFAHRER</h2>
+        <div class="results-score" id="res-score">0 Punkte</div>
+        <div class="results-highscore" id="res-highscore"></div>
+        <div class="results-stats" id="res-stats"></div>
+        <button id="btn-restart" class="primary-btn">NOCH EINE RUNDE SCHLEICHEN!</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
