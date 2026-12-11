@@ -1,11 +1,12 @@
 import * as THREE from 'three';
 import { HALF_ROAD } from '../world/Track.js';
 import {
-  createCarPaintMaterial,
+  createFastCarPaintMaterial,
   createToyMaterial,
-  createGlassMaterial,
+  createFastGlassMaterial,
   createChromeMaterial,
   createRoundedBoxGeometry,
+  mergeStaticChildren,
 } from '../graphics/StylizedMaterials.js';
 
 function createComicBubbleTexture(label, bg = '#fff7ed', border = '#ea580c', textColor = '#9a3412') {
@@ -85,7 +86,7 @@ export class TrafficManager {
     this.tireMat = createToyMaterial(0x18181b, { roughness: 0.85 });
     this.rimMat = createChromeMaterial();
     this.darkTrimMat = createToyMaterial(0x1f2937, { roughness: 0.75 });
-    this.glassMat = createGlassMaterial(0x1d3f5e, 0.86);
+    this.glassMat = createFastGlassMaterial(0x1d3f5e, 0.86);
 
     // Shared geometries across all 12 NPC vehicles
     this.wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.28, 12);
@@ -126,10 +127,9 @@ export class TrafficManager {
     const mesh = new THREE.Group();
     const wheels = [];
 
-    const bodyMat = createCarPaintMaterial(style.color, {
-      metalness: style.isVan ? 0.15 : 0.38,
+    const bodyMat = createFastCarPaintMaterial(style.color, {
+      metalness: style.isVan ? 0.15 : 0.34,
       roughness: style.isVan ? 0.34 : 0.22,
-      clearcoat: 0.9,
     });
 
     // Rounded lower body tub
@@ -243,6 +243,9 @@ export class TrafficManager {
       tl.position.set(sx * (style.w * 0.33), 0.74, -style.l / 2 - 0.01);
       mesh.add(tl);
     }
+
+    // Merge static body/trim/glass/light sub-meshes by material (14+ meshes -> 5 draw calls per NPC car!)
+    mergeStaticChildren(mesh, new Set(wheels));
 
     // Floating comic speech bubble above roof ("HUP!" / "💢 PLATZ!")
     const spriteMat = new THREE.SpriteMaterial({ map: this.rageTex, transparent: true, opacity: 0 });

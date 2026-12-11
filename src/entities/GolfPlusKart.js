@@ -5,6 +5,7 @@ import {
   createGlassMaterial,
   createChromeMaterial,
   createRoundedBoxGeometry,
+  mergeStaticChildren,
 } from '../graphics/StylizedMaterials.js';
 
 function createLicensePlateTexture(compact = false) {
@@ -258,6 +259,20 @@ export class GolfPlusKart {
     this.buildGolfPlusRearEnd();
     this.buildComicDriver();
     this.buildYellowUmbrella();
+
+    // Merge static sub-meshes by material on the Golf Plus chassis, wheels & driver (115+ meshes -> ~25!)
+    for (const spinGroup of this.wheels) {
+      mergeStaticChildren(spinGroup);
+    }
+    mergeStaticChildren(this.headPivot);
+    mergeStaticChildren(this.driverGroup, new Set([this.headPivot]));
+    const chassisExcludes = new Set([
+      ...this.frontWheelPivots,
+      ...this.wheels.map((w) => w.parent),
+      this.driverGroup,
+      this.umbrellaPivot,
+    ]);
+    mergeStaticChildren(this.chassis, chassisExcludes);
   }
 
   buildBody() {
@@ -1030,20 +1045,29 @@ export class GolfPlusKart {
     this.umbrellaGeo.setIndex(indices);
     this.umbrellaGeo.computeVertexNormals();
 
-    const yellowMat = new THREE.MeshPhysicalMaterial({
+    // Precompute open-state normals once and attach GPU Morph Targets (zero CPU vertex loop at runtime!)
+    const openTmpGeo = new THREE.BufferGeometry();
+    openTmpGeo.setAttribute('position', new THREE.BufferAttribute(this.umbrellaOpenPos, 3));
+    openTmpGeo.setIndex(indices);
+    openTmpGeo.computeVertexNormals();
+    this.umbrellaGeo.morphAttributes.position = [new THREE.BufferAttribute(this.umbrellaOpenPos, 3)];
+    this.umbrellaGeo.morphAttributes.normal = [openTmpGeo.attributes.normal.clone()];
+    openTmpGeo.dispose();
+
+    const yellowMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: createUmbrellaCanopyTexture(),
       emissive: 0x5c4200,
       emissiveIntensity: 0.16,
       roughness: 0.34,
       metalness: 0.04,
-      clearcoat: 0.32,
       side: THREE.DoubleSide,
     });
 
     this.umbrellaCanopy = new THREE.Mesh(this.umbrellaGeo, yellowMat);
     this.umbrellaCanopy.castShadow = true;
     this.umbrellaCanopy.frustumCulled = false;
+    this.umbrellaCanopy.updateMorphTargets();
     this.umbrellaPivot.add(this.umbrellaCanopy);
 
     // Sleek chrome ferrule tip at the crown (no bulky black spikes!)
@@ -1077,16 +1101,10 @@ export class GolfPlusKart {
   }
 
   updateUmbrellaMesh(openAmount) {
-    const posAttr = this.umbrellaGeo.attributes.position;
-    const arr = posAttr.array;
-    const closed = this.umbrellaClosedPos;
-    const open = this.umbrellaOpenPos;
-
-    for (let k = 0; k < arr.length; k++) {
-      arr[k] = closed[k] + (open[k] - closed[k]) * openAmount;
+    // GPU vertex shader interpolates both position & normal via morph target!
+    if (this.umbrellaCanopy.morphTargetInfluences) {
+      this.umbrellaCanopy.morphTargetInfluences[0] = openAmount;
     }
-    posAttr.needsUpdate = true;
-    this.umbrellaGeo.computeVertexNormals();
 
     // Sync crown ferrule tip, sliding runner collar, and closed fastening strap
     this.umbrellaTip.position.y = THREE.MathUtils.lerp(1.48, 1.58, openAmount);

@@ -151,6 +151,11 @@ export class TouchControls {
   }
 
   syncBlinkerVisuals(blinker, blinkPhaseOn) {
+    if (!this.isTouchDevice) return;
+    if (blinker === this._lastBlinker && blinkPhaseOn === this._lastBlinkPhase) return;
+    this._lastBlinker = blinker;
+    this._lastBlinkPhase = blinkPhaseOn;
+
     if (this.btnBlinkLeft) {
       this.btnBlinkLeft.classList.toggle('lit', blinker === 'left' && blinkPhaseOn);
       this.btnBlinkLeft.classList.toggle('armed', blinker === 'left');

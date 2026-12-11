@@ -28,8 +28,11 @@ export class GameEngine {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.frameCounter = 0;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x6cc4ff);
@@ -617,8 +620,17 @@ export class GameEngine {
       this.lastTime = now;
       return;
     }
-    const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+
+    // Cap to ~60 FPS in gameplay (prevents 120/144/240Hz displays burning 2-4x CPU)
+    // and ~30 FPS on static Title / Results overlays.
+    const isMenu = this.mode === 'title' || this.mode === 'results';
+    const minFrameMs = isMenu ? 31 : 15.2;
+    const elapsedMs = now - this.lastTime;
+    if (elapsedMs < minFrameMs) return;
+
+    const dt = Math.min(0.05, elapsedMs / 1000);
     this.lastTime = now;
+    this.frameCounter++;
 
     this.track.update(dt);
 
@@ -672,10 +684,12 @@ export class GameEngine {
     this.sound.updateEngine(p.speedKmh, this.mode === 'playing');
 
     // Keep tight directional shadow frustum centered on the player's Golf Plus
-    if (this.sunLight) {
+    // and update the shadow map at 30 Hz (every 2nd rendered frame) to halve shadow pass cost.
+    if (this.sunLight && (this.frameCounter & 1) === 0) {
       const kp = this.kart.root.position;
       this.sunLight.target.position.set(kp.x, 0, kp.z);
       this.sunLight.position.set(kp.x + 42, 68, kp.z + 32);
+      this.renderer.shadowMap.needsUpdate = true;
     }
 
     // Update HUD while playing / countdown

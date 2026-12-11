@@ -193,6 +193,131 @@ export function createRoundedRectShape(width, height, radius) {
 }
 
 /**
+ * Lightweight glossy car paint using MeshStandardMaterial (avoids heavy clearcoat dual-lobe shader on NPCs).
+ */
+export function createFastCarPaintMaterial(color, opts = {}) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    metalness: opts.metalness ?? 0.32,
+    roughness: opts.roughness ?? 0.22,
+    envMapIntensity: opts.envMapIntensity ?? 1.1,
+  });
+}
+
+/**
+ * Lightweight glossy tinted automotive glass using MeshStandardMaterial (for NPCs).
+ */
+export function createFastGlassMaterial(color = 0x1c3d5a, opacity = 0.86) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    metalness: 0.15,
+    roughness: 0.1,
+    transparent: opacity < 1,
+    opacity,
+    envMapIntensity: 1.25,
+  });
+}
+
+/**
+ * Merges static untextured child meshes under `root` grouped by identical material reference,
+ * dramatically reducing draw calls while preserving material animations (e.g. emissiveIntensity).
+ * Objects in `excludeSet` (and their descendants) are left untouched.
+ */
+export function mergeStaticChildren(root, excludeSet = null) {
+  root.updateMatrixWorld(true);
+  const invRoot = root.matrixWorld.clone().invert();
+  const relMatrix = new THREE.Matrix4();
+
+  const buckets = new Map(); // material -> { geos: [], castShadow, receiveShadow }
+  const toRemove = [];
+
+  const collect = (node) => {
+    if (excludeSet && excludeSet.has(node)) return;
+    if (node !== root && node.isMesh && !Array.isArray(node.material) && !node.material.map) {
+      relMatrix.multiplyMatrices(invRoot, node.matrixWorld);
+      const g = node.geometry.index ? node.geometry.toNonIndexed() : node.geometry.clone();
+      g.applyMatrix4(relMatrix);
+      if (!g.attributes.normal) g.computeVertexNormals();
+
+      let bucket = buckets.get(node.material);
+      if (!bucket) {
+        bucket = { geos: [], castShadow: false, receiveShadow: false };
+        buckets.set(node.material, bucket);
+      }
+      bucket.geos.push(g);
+      if (node.castShadow) bucket.castShadow = true;
+      if (node.receiveShadow) bucket.receiveShadow = true;
+      toRemove.push(node);
+      return;
+    }
+    // Recurse into child groups
+    for (let i = 0; i < node.children.length; i++) {
+      collect(node.children[i]);
+    }
+  };
+
+  collect(root);
+
+  // Only merge buckets that actually have >= 2 geometries (or remove merged singles cleanly)
+  const mergedMeshes = [];
+  for (const [material, bucket] of buckets.entries()) {
+    if (bucket.geos.length < 2) {
+      // Leave single-mesh materials untouched; dispose cloned temp geo
+      bucket.geos[0].dispose();
+      continue;
+    }
+
+    let totalVerts = 0;
+    for (const g of bucket.geos) totalVerts += g.attributes.position.count;
+
+    const positions = new Float32Array(totalVerts * 3);
+    const normals = new Float32Array(totalVerts * 3);
+    let offset = 0;
+    for (const g of bucket.geos) {
+      const posArr = g.attributes.position.array;
+      const normArr = g.attributes.normal.array;
+      positions.set(posArr, offset);
+      normals.set(normArr, offset);
+      offset += posArr.length;
+      g.dispose();
+    }
+
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    mergedGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+
+    const mesh = new THREE.Mesh(mergedGeo, material);
+    mesh.castShadow = bucket.castShadow;
+    mesh.receiveShadow = bucket.receiveShadow;
+    mergedMeshes.push({ mesh, material });
+  }
+
+  // Remove only original meshes whose material bucket was actually merged (>= 2 meshes)
+  const mergedMats = new Set(mergedMeshes.map((m) => m.material));
+  for (const oldMesh of toRemove) {
+    if (!mergedMats.has(oldMesh.material)) continue;
+    if (oldMesh.parent) oldMesh.parent.remove(oldMesh);
+  }
+
+  // Prune any now-empty wrapper groups (excluding root and excludeSet)
+  const pruneEmpty = (node) => {
+    for (let i = node.children.length - 1; i >= 0; i--) {
+      const child = node.children[i];
+      if (excludeSet && excludeSet.has(child)) continue;
+      if (child.isGroup) {
+        pruneEmpty(child);
+        if (child.children.length === 0) node.remove(child);
+      }
+    }
+  };
+  pruneEmpty(root);
+
+  for (const { mesh } of mergedMeshes) {
+    root.add(mesh);
+  }
+}
+
+/**
  * Creates a smoothly beveled rounded box centered at origin.
  */
 export function createRoundedBoxGeometry(width, height, depth, radius = 0.12, bevelSegments = 4) {

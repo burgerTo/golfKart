@@ -53,6 +53,18 @@ export class SoundEngine {
     this.nextStepTime = 0;
     this.currentStep = 0;
     this.noiseBuffer = null;
+    this.whooshBuffer = null;
+
+    // Persistent bus filters (reused across all music notes to avoid GC/node churn)
+    this.tubaFilter = null;
+    this.chordFilter = null;
+    this.leadFilter = null;
+    this.snareFilter = null;
+
+    // Engine parameter throttle cache
+    this._lastEngineActive = null;
+    this._lastEngineSpeed = -999;
+    this._lastEngineUpdateMs = 0;
   }
 
   init() {
@@ -85,12 +97,42 @@ export class SoundEngine {
     this.musicGain.gain.value = 0;
     this.musicGain.connect(this.ctx.destination);
 
+    // Persistent shared instrument filters (eliminates ~25 BiquadFilterNode allocations/sec)
+    this.tubaFilter = this.ctx.createBiquadFilter();
+    this.tubaFilter.type = 'lowpass';
+    this.tubaFilter.frequency.value = 210;
+    this.tubaFilter.connect(this.musicGain);
+
+    this.chordFilter = this.ctx.createBiquadFilter();
+    this.chordFilter.type = 'lowpass';
+    this.chordFilter.frequency.value = 1650;
+    this.chordFilter.connect(this.musicGain);
+
+    this.leadFilter = this.ctx.createBiquadFilter();
+    this.leadFilter.type = 'lowpass';
+    this.leadFilter.frequency.value = 2200;
+    this.leadFilter.Q.value = 1.2;
+    this.leadFilter.connect(this.musicGain);
+
+    this.snareFilter = this.ctx.createBiquadFilter();
+    this.snareFilter.type = 'highpass';
+    this.snareFilter.frequency.value = 2600;
+    this.snareFilter.connect(this.musicGain);
+
     // Pre-generate short white noise buffer for brushed snare / tambourine
     const len = Math.floor(this.ctx.sampleRate * 0.08);
     this.noiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const data = this.noiseBuffer.getChannelData(0);
     for (let i = 0; i < len; i++) {
       data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    }
+
+    // Pre-generate umbrella whoosh noise buffer once (avoids allocating 13k samples on every Space press)
+    const wLen = Math.floor(this.ctx.sampleRate * 0.28);
+    this.whooshBuffer = this.ctx.createBuffer(1, wLen, this.ctx.sampleRate);
+    const wData = this.whooshBuffer.getChannelData(0);
+    for (let i = 0; i < wLen; i++) {
+      wData[i] = (Math.random() * 2 - 1) * (1 - i / wLen);
     }
   }
 
@@ -176,35 +218,26 @@ export class SoundEngine {
 
   playTubaNote(freq, t, dur) {
     const osc = this.ctx.createOscillator();
-    const filter = this.ctx.createBiquadFilter();
     const gain = this.ctx.createGain();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(freq, t);
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(260, t);
-    filter.frequency.exponentialRampToValueAtTime(140, t + dur);
 
     gain.gain.setValueAtTime(0.001, t);
     gain.gain.linearRampToValueAtTime(0.24, t + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
 
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.musicGain);
+    osc.connect(gain);
+    gain.connect(this.tubaFilter);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
 
   playAccordionChord(notes, t, dur) {
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 1650;
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.001, t);
     gain.gain.linearRampToValueAtTime(0.075, t + 0.015);
     gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    filter.connect(gain);
-    gain.connect(this.musicGain);
+    gain.connect(this.chordFilter);
 
     for (const n of notes) {
       const f = NOTE_FREQ[n];
@@ -212,34 +245,27 @@ export class SoundEngine {
       const osc = this.ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(f, t);
-      osc.connect(filter);
+      osc.connect(gain);
       osc.start(t);
       osc.stop(t + dur + 0.02);
     }
   }
 
   playAccordionLead(freq, t, dur) {
-    // Classic German Musette/Accordion sound: two slightly detuned reeds through a warm lowpass filter
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(2200, t);
-    filter.Q.value = 1.2;
-
+    // Classic German Musette/Accordion sound: two slightly detuned reeds through shared warm lowpass bus
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.001, t);
     gain.gain.linearRampToValueAtTime(0.11, t + 0.02);
     gain.gain.setValueAtTime(0.095, t + Math.max(0.03, dur - 0.05));
     gain.gain.exponentialRampToValueAtTime(0.001, t + dur);
-
-    filter.connect(gain);
-    gain.connect(this.musicGain);
+    gain.connect(this.leadFilter);
 
     for (const detuneCents of [-7, 7]) {
       const osc = this.ctx.createOscillator();
       osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(freq, t);
       osc.detune.setValueAtTime(detuneCents, t);
-      osc.connect(filter);
+      osc.connect(gain);
       osc.start(t);
       osc.stop(t + dur + 0.02);
     }
@@ -263,15 +289,11 @@ export class SoundEngine {
     if (!this.noiseBuffer) return;
     const src = this.ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'highpass';
-    filter.frequency.value = 2600;
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.075, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.musicGain);
+    src.connect(gain);
+    gain.connect(this.snareFilter);
     src.start(t);
   }
 
@@ -282,8 +304,23 @@ export class SoundEngine {
 
   updateEngine(speedKmh, active) {
     if (!this.ctx || !this.engineOsc || !this.engineGain) return;
+    const isActive = !this.muted && active;
+    const nowMs = performance.now();
+
+    // Only queue Web Audio parameter ramps when state or speed meaningfully changes (max ~20 Hz)
+    if (
+      isActive === this._lastEngineActive &&
+      (!isActive || (Math.abs(speedKmh - this._lastEngineSpeed) < 0.45 && nowMs - this._lastEngineUpdateMs < 80))
+    ) {
+      return;
+    }
+
+    this._lastEngineActive = isActive;
+    this._lastEngineSpeed = speedKmh;
+    this._lastEngineUpdateMs = nowMs;
+
     const now = this.ctx.currentTime;
-    if (this.muted || !active) {
+    if (!isActive) {
       this.engineGain.gain.setTargetAtTime(0, now, 0.08);
       return;
     }
@@ -338,17 +375,11 @@ export class SoundEngine {
   }
 
   playUmbrellaWhoosh() {
-    if (this.muted || !this.ctx) return;
+    if (this.muted || !this.ctx || !this.whooshBuffer) return;
     const now = this.ctx.currentTime;
-    const bufferSize = Math.floor(this.ctx.sampleRate * 0.28);
-    const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < bufferSize; i++) {
-      data[i] = (Math.random() * 2 - 1) * (1 - i / bufferSize);
-    }
 
     const noise = this.ctx.createBufferSource();
-    noise.buffer = buffer;
+    noise.buffer = this.whooshBuffer;
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
