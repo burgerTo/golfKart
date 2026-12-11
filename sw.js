@@ -1,4 +1,4 @@
-const CACHE_NAME = 'golf-plus-kart-v3';
+const CACHE_NAME = 'golf-plus-kart-v6';
 
 const PRECACHE_ASSETS = [
   './',
@@ -12,6 +12,7 @@ const PRECACHE_ASSETS = [
   './src/world/Track.js',
   './src/entities/GolfPlusKart.js',
   './src/entities/TrafficManager.js',
+  './src/entities/PickupManager.js',
   './src/graphics/StylizedMaterials.js',
   './src/graphics/VfxManager.js',
   './src/audio/SoundEngine.js',

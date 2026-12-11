@@ -63,11 +63,21 @@ const NPC_STYLES = [
   { name: 'Limousine', color: 0x16a34a, w: 2.04, h: 1.42, l: 4.40, cruiseKmh: 69, hornPitch: 0.88, isVan: false },
 ];
 
+const ONCOMING_STYLES = [
+  { name: 'Gegen-Kombi', color: 0x8b5cf6, w: 2.02, h: 1.46, l: 4.25, cruiseKmh: 52, hornPitch: 1.02, isVan: false },
+  { name: 'Post-Bulli', color: 0xfacc15, w: 2.18, h: 2.05, l: 4.65, cruiseKmh: 48, hornPitch: 0.72, isVan: true },
+  { name: 'Gegen-Flitzer', color: 0x06b6d4, w: 1.96, h: 1.34, l: 3.95, cruiseKmh: 56, hornPitch: 1.12, isVan: false },
+  { name: 'Handwerker-Bus', color: 0xe2e8f0, w: 2.20, h: 2.12, l: 4.75, cruiseKmh: 50, hornPitch: 0.68, isVan: true },
+  { name: 'Kleinwagen', color: 0xec4899, w: 1.90, h: 1.38, l: 3.75, cruiseKmh: 54, hornPitch: 1.18, isVan: false },
+  { name: 'Land-Kombi', color: 0x10b981, w: 2.04, h: 1.48, l: 4.30, cruiseKmh: 51, hornPitch: 0.90, isVan: false },
+];
+
 export class TrafficManager {
   constructor(scene, track) {
     this.scene = scene;
     this.track = track;
     this.cars = [];
+    this.oncomingCars = [];
 
     this.rageTex = createComicBubbleTexture('💢 PLATZ!', '#fef2f2', '#dc2626', '#991b1b');
     this.honkTex = createComicBubbleTexture('📢 HUP!', '#fefce8', '#eab308', '#854d0e');
@@ -79,15 +89,22 @@ export class TrafficManager {
 
     for (let i = 0; i < NPC_STYLES.length; i++) {
       const style = NPC_STYLES[i];
-      const car = this.createNpcCar(style, i);
+      const car = this.createNpcCar(style, i, false);
       this.cars.push(car);
+      this.scene.add(car.mesh);
+    }
+
+    for (let i = 0; i < ONCOMING_STYLES.length; i++) {
+      const style = ONCOMING_STYLES[i];
+      const car = this.createNpcCar(style, 100 + i, true);
+      this.oncomingCars.push(car);
       this.scene.add(car.mesh);
     }
 
     this.reset(0);
   }
 
-  createNpcCar(style, index) {
+  createNpcCar(style, index, isOncoming = false) {
     const mesh = new THREE.Group();
     const wheels = [];
 
@@ -221,6 +238,7 @@ export class TrafficManager {
 
     return {
       id: index,
+      isOncoming,
       style,
       mesh,
       wheels,
@@ -236,6 +254,11 @@ export class TrafficManager {
       honkCooldown: 1 + index * 0.4,
       laneSwitchTimer: 1.5,
       blockAwardCooldown: 0,
+      overtakeAwardCooldown: 0,
+      wasBehind: true,
+      bumpCooldown: 0,
+      nearMissCooldown: 0,
+      wasAhead: false,
       rage: 0,
     };
   }
@@ -243,7 +266,8 @@ export class TrafficManager {
   reset(playerS) {
     this.cars.forEach((car, i) => {
       car.s = this.track.wrapS(playerS - (16 + i * 13));
-      car.d = i % 2 === 0 ? -3.0 : 3.0;
+      // Pursuing traffic cruises in the right lane (German Rechtsfahrgebot)
+      car.d = 2.6 + (i % 2) * 0.7;
       car.targetD = car.d;
       car.speedKmh = car.style.cruiseKmh * 0.75;
       car.isBlocked = false;
@@ -251,69 +275,222 @@ export class TrafficManager {
       car.honkCooldown = 1.0 + i * 0.45;
       car.laneSwitchTimer = 1.5;
       car.blockAwardCooldown = 0;
+      car.overtakeAwardCooldown = 0;
+      car.wasBehind = true;
       car.rage = 0;
       this.syncMesh(car);
     });
+
+    // Space 6 oncoming cars around the track in the left lane (Gegenverkehr!)
+    const seg = this.track.length / this.oncomingCars.length;
+    this.oncomingCars.forEach((car, i) => {
+      car.s = this.track.wrapS(playerS + 95 + i * seg + (i % 2 === 0 ? 0 : 18));
+      car.d = -3.65;
+      car.targetD = -3.65;
+      car.speedKmh = car.style.cruiseKmh;
+      car.isBlocked = false;
+      car.isFlashing = false;
+      car.honkCooldown = 0;
+      car.bumpCooldown = 0;
+      car.nearMissCooldown = 0;
+      car.wasAhead = true;
+      car.rage = 0;
+      this.syncMesh(car);
+    });
+  }
+
+  isLeftLaneClearForNpc(npcS, lookAhead = 78, lookBehind = 10) {
+    for (const oc of this.oncomingCars) {
+      const distAhead = this.track.signedDistanceS(npcS, oc.s);
+      if (distAhead > -lookBehind && distAhead < lookAhead) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  findSafeRespawnS(playerS, excludeCar, minBehind = 46) {
+    // Pick a respawn spot behind the player that never overlaps any existing pursuing NPC
+    let furthestBehind = minBehind;
+    for (const other of this.cars) {
+      if (other === excludeCar) continue;
+      const distBehind = this.track.signedDistanceS(other.s, playerS);
+      if (distBehind > 0 && distBehind < 120) {
+        furthestBehind = Math.max(furthestBehind, distBehind + 10.5);
+      }
+    }
+    return this.track.wrapS(playerS - (furthestBehind + Math.random() * 6));
   }
 
   syncMesh(car) {
     const frame = this.track.sampleAt(car.s);
     const pos = frame.pos.clone().addScaledVector(frame.right, car.d);
     car.mesh.position.set(pos.x, 0, pos.z);
-    car.mesh.rotation.y = Math.atan2(frame.tangent.x, frame.tangent.z);
+    const baseYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
+    car.mesh.rotation.y = car.isOncoming ? baseYaw + Math.PI : baseYaw;
   }
 
   update(dt, player, callbacks) {
     let trappedCount = 0;
     let closestBehindDist = Infinity;
 
+    // 1. Update Gegenverkehr (Oncoming Traffic in left lane)
+    for (const car of this.oncomingCars) {
+      if (car.honkCooldown > 0) car.honkCooldown -= dt;
+      if (car.bumpCooldown > 0) car.bumpCooldown -= dt;
+      if (car.nearMissCooldown > 0) car.nearMissCooldown -= dt;
+
+      const prevDistAhead = this.track.signedDistanceS(player.s, car.s);
+
+      // Keep oncoming cars from ever catching up & overlapping each other in the left lane
+      let oncomingSpeed = car.style.cruiseKmh;
+      for (const other of this.oncomingCars) {
+        if (other === car) continue;
+        // Since oncoming cars move in -s direction, "other" is ahead of "car" when signedDistanceS(other.s, car.s) > 0
+        const gapAhead = this.track.signedDistanceS(other.s, car.s);
+        if (gapAhead > 0 && gapAhead < 14) {
+          oncomingSpeed = Math.min(oncomingSpeed, Math.max(25, other.speedKmh - (14 - gapAhead) * 2.5));
+        }
+      }
+      car.speedKmh = THREE.MathUtils.lerp(car.speedKmh, oncomingSpeed, Math.min(1, dt * 6));
+
+      // Drive in opposite direction along the track spline
+      car.s = this.track.wrapS(car.s - (car.speedKmh / 3.6) * dt);
+
+      // Hard separation for oncoming cars
+      for (const other of this.oncomingCars) {
+        if (other === car) continue;
+        const gapAhead = this.track.signedDistanceS(other.s, car.s);
+        const minGap = (car.style.l + other.style.l) * 0.5 + 4.5;
+        if (gapAhead >= 0 && gapAhead < minGap) {
+          car.s = this.track.wrapS(other.s + minGap);
+          car.speedKmh = Math.min(car.speedKmh, other.speedKmh);
+        }
+      }
+
+      const spin = (car.speedKmh / 3.6) * dt * 2.4;
+      for (const w of car.wheels) w.rotation.x += spin;
+
+      const curDistAhead = this.track.signedDistanceS(player.s, car.s);
+      const lateralGap = Math.abs(player.d - car.d);
+
+      // Flash high beams & honk if player is in/near the oncoming lane ahead!
+      car.isFlashing = curDistAhead > 4 && curDistAhead < 44 && lateralGap < 3.4;
+      if (car.isFlashing) {
+        car.rage = Math.min(1, car.rage + dt * 1.4);
+        if (car.honkCooldown <= 0 && curDistAhead < 28) {
+          car.honkCooldown = 2.6;
+          if (callbacks?.onNpcHonk) callbacks.onNpcHonk(car);
+        }
+      } else {
+        car.rage = Math.max(0, car.rage - dt * 1.2);
+      }
+
+      // Cartoon Bump collision check!
+      if (Math.abs(curDistAhead) < 3.7 && lateralGap < 2.25 && car.bumpCooldown <= 0) {
+        car.bumpCooldown = 2.4;
+        car.nearMissCooldown = 2.4;
+        car.rage = 1;
+        if (callbacks?.onOncomingBump) callbacks.onOncomingBump(car);
+      } else if (
+        prevDistAhead > 0 &&
+        curDistAhead <= 0 &&
+        prevDistAhead < 22 &&
+        car.bumpCooldown <= 0 &&
+        car.nearMissCooldown <= 0 &&
+        lateralGap < 3.85 &&
+        player.speedKmh > 6
+      ) {
+        // Last-second dodge from Mittelspur / left lane -> Near-Miss Bonus!
+        car.nearMissCooldown = 3.0;
+        if (callbacks?.onOncomingNearMiss) callbacks.onOncomingNearMiss(car);
+      }
+
+      const flashPulse = Math.sin(performance.now() * 0.026 + car.id) > 0;
+      car.headMat.emissiveIntensity = car.isFlashing && flashPulse ? 5.0 : 2.1;
+      car.tailMat.emissiveIntensity = 0.55;
+
+      if (car.rage > 0.3) {
+        car.rageSprite.material.opacity = Math.min(1, car.rage);
+        car.rageSprite.material.map = this.honkTex;
+        car.rageSprite.position.y = car.style.h + 1.35 + Math.sin(performance.now() * 0.014 + car.id) * 0.16;
+      } else {
+        car.rageSprite.material.opacity = 0;
+      }
+
+      this.syncMesh(car);
+    }
+
+    // 2. Update Pursuing NPC Traffic ("Genervte Hinterherfahrer")
+    const hazardActive = (player.hazardFeverTimer || 0) > 0;
+    const blockWidth = hazardActive ? 4.25 : 2.95;
+
     for (const car of this.cars) {
       if (car.honkCooldown > 0) car.honkCooldown -= dt;
       if (car.blockAwardCooldown > 0) car.blockAwardCooldown -= dt;
+      if (car.overtakeAwardCooldown > 0) car.overtakeAwardCooldown -= dt;
       if (car.laneSwitchTimer > 0) car.laneSwitchTimer -= dt;
 
       // Signed distance from car to player: positive means player is AHEAD of car
       const distToPlayer = this.track.signedDistanceS(car.s, player.s);
 
-      // If car escaped far ahead of player, respawn behind player so the jam keeps flowing
+      // If car escaped far ahead of player, respawn safely behind the queue in the right lane
       if (distToPlayer < -55) {
-        car.s = this.track.wrapS(player.s - (42 + Math.random() * 25));
-        car.d = Math.random() < 0.5 ? -3.2 : 3.2;
+        car.s = this.findSafeRespawnS(player.s, car, 46);
+        car.d = 2.6 + Math.random() * 0.9;
         car.targetD = car.d;
         car.speedKmh = car.style.cruiseKmh * 0.85;
         car.rage = 0;
+        car.wasBehind = true;
       }
 
-      // If car fell way too far behind, pull it gently closer
-      if (distToPlayer > 95) {
-        car.s = this.track.wrapS(player.s - 52);
+      // If car fell way too far behind, pull it gently closer without overlapping
+      if (distToPlayer > 115) {
+        car.s = this.findSafeRespawnS(player.s, car, 56);
+        car.d = 3.0;
+        car.targetD = 3.0;
         car.speedKmh = car.style.cruiseKmh;
+        car.wasBehind = true;
       }
 
       let desiredSpeed = car.style.cruiseKmh;
       car.isBlocked = false;
       car.isFlashing = false;
 
+      const leftClearToStart = this.isLeftLaneClearForNpc(car.s, 78, 10);
+      const leftClearUrgent = this.isLeftLaneClearForNpc(car.s, 52, 6);
+
       // Check interaction with player when approaching from behind (0 < distToPlayer < 34m)
       if (distToPlayer > 0 && distToPlayer < 34) {
+        car.wasBehind = true;
         const lateralGap = Math.abs(car.d - player.d);
+        const roomLeft = player.d - (-HALF_ROAD + 1.5);
+        const playerFarLeft = player.d < -2.4;
 
-        // Try to pick the more open side of the road to overtake
-        if (car.laneSwitchTimer <= 0 && distToPlayer < 22) {
-          const roomLeft = player.d - (-HALF_ROAD + 1.5);
-          const roomRight = (HALF_ROAD - 1.5) - player.d;
-          if (roomLeft > roomRight + 0.5) {
-            car.targetD = -HALF_ROAD + 2.2;
-          } else if (roomRight > roomLeft + 0.5) {
-            car.targetD = HALF_ROAD - 2.2;
+        // Overtaking decision: German Landstraße rules!
+        // NPCs overtake on the LEFT ONLY when the oncoming lane is clear (no Gegenverkehr).
+        // If Gegenverkehr is coming, they abort and stay stuck behind the Golf Plus!
+        if (!leftClearUrgent && car.targetD < 0.5) {
+          // Emergency abort: oncoming car closing in -> pull back behind player in right lane!
+          car.targetD = Math.max(1.8, Math.min(HALF_ROAD - 2.0, player.d + 0.5));
+          car.laneSwitchTimer = 1.2;
+        } else if (car.laneSwitchTimer <= 0 && distToPlayer < 24) {
+          if (playerFarLeft) {
+            // Player drove all the way into the oncoming lane -> sneak past on the right
+            car.targetD = HALF_ROAD - 2.1;
+          } else if (leftClearToStart && roomLeft > 3.1) {
+            // Oncoming lane is free & left side has space -> swing left to overtake!
+            car.targetD = -3.45;
           } else {
-            car.targetD = car.d < 0 ? HALF_ROAD - 2.2 : -HALF_ROAD + 2.2;
+            // Blocked by Gegenverkehr or center-line Golf Plus -> stay queued behind in right lane
+            car.targetD = Math.max(1.8, Math.min(HALF_ROAD - 2.0, player.d));
           }
-          car.laneSwitchTimer = 2.0 + Math.random() * 1.4;
+          car.laneSwitchTimer = 1.4 + Math.random() * 1.0;
         }
 
-        // Are we blocked by the player's Golf Plus?
-        if (distToPlayer < 14 && lateralGap < 2.95) {
+        // Are we blocked by the player's Golf Plus OR forced to wait for Gegenverkehr?
+        const waitingForOncoming = !leftClearToStart && !playerFarLeft && distToPlayer < 16 && car.d > -1.2;
+        if ((distToPlayer < 14 && lateralGap < blockWidth) || waitingForOncoming) {
           car.isBlocked = true;
           car.isFlashing = true;
           car.rage = Math.min(1, car.rage + dt * 0.9);
@@ -329,28 +506,41 @@ export class TrafficManager {
             car.blockAwardCooldown = 3.2;
             if (callbacks?.onPlayerBlockedNpc) callbacks.onPlayerBlockedNpc(car);
           }
-        } else if (distToPlayer < 6.5 && lateralGap < 3.2) {
+        } else if (distToPlayer < 6.5 && lateralGap < blockWidth + 0.25) {
           desiredSpeed = Math.min(desiredSpeed, player.speedKmh);
           car.isBlocked = true;
         }
       } else {
         car.rage = Math.max(0, car.rage - dt * 0.5);
+        // Once past the player (or cruising far behind), return safely to the right lane!
+        if (distToPlayer < -4 || distToPlayer >= 34) {
+          car.targetD = 3.1;
+        }
       }
 
-      // Also avoid overlapping other NPC cars ahead in the same lane
+      // Safety check: if still in the left lane while Gegenverkehr is dangerously close, tuck right & brake
+      if (car.d < 0.2 && !leftClearUrgent) {
+        car.targetD = 3.2;
+        if (distToPlayer > 0 && distToPlayer < 18) {
+          desiredSpeed = Math.min(desiredSpeed, Math.max(0, player.speedKmh - 6));
+          car.isBlocked = true;
+        }
+      }
+
+      // Also avoid overlapping other NPC cars ahead in the same lane (smooth braking queue)
       for (const other of this.cars) {
         if (other === car) continue;
         const gap = this.track.signedDistanceS(car.s, other.s);
-        if (gap > 0 && gap < 10.5 && Math.abs(car.d - other.d) < 2.5) {
-          desiredSpeed = Math.min(desiredSpeed, Math.max(0, other.speedKmh + (gap - 6.4) * 5));
-          if (gap < 8.5 && other.isBlocked) {
+        if (gap > 0 && gap < 14.5 && Math.abs(car.d - other.d) < 2.6) {
+          desiredSpeed = Math.min(desiredSpeed, Math.max(0, other.speedKmh + (gap - 7.4) * 5.2));
+          if (gap < 10.5 && other.isBlocked) {
             car.isBlocked = true;
-            car.rage = Math.min(1, car.rage + dt * 0.5);
+            car.rage = Math.min(1, car.rage + dt * 0.55);
           }
         }
       }
 
-      const accelRate = desiredSpeed < car.speedKmh ? 55 : 22;
+      const accelRate = desiredSpeed < car.speedKmh ? 62 : 22;
       car.speedKmh += THREE.MathUtils.clamp(desiredSpeed - car.speedKmh, -accelRate * dt, accelRate * dt);
       car.speedKmh = Math.max(0, car.speedKmh);
 
@@ -363,11 +553,57 @@ export class TrafficManager {
       // Spin NPC wheels
       const spin = (car.speedKmh / 3.6) * dt * 2.4;
       for (const w of car.wheels) w.rotation.x += spin;
+    }
 
+    // 3. Hard Anti-Overlap Separation Pass (guarantees crisp bumper-to-bumper Stau with ZERO overlapping!)
+    // Sort pursuing cars from front-most (smallest signed dist behind player) to rear-most
+    const ordered = [...this.cars].sort(
+      (a, b) => this.track.signedDistanceS(a.s, player.s) - this.track.signedDistanceS(b.s, player.s)
+    );
+
+    // First, prevent any NPC from clipping into the player's Golf Plus rear bumper
+    for (const car of ordered) {
+      const distBehindPlayer = this.track.signedDistanceS(car.s, player.s);
+      const minPlayerGap = car.style.l * 0.5 + 3.4;
+      if (distBehindPlayer > 0 && distBehindPlayer < minPlayerGap && Math.abs(car.d - player.d) < 2.45) {
+        car.s = this.track.wrapS(player.s - minPlayerGap);
+        car.speedKmh = Math.min(car.speedKmh, Math.max(0, player.speedKmh));
+        car.isBlocked = true;
+      }
+    }
+
+    // Second, enforce strict bumper-to-bumper separation between every pair of pursuing NPCs
+    for (let i = 0; i < ordered.length; i++) {
+      const front = ordered[i];
+      for (let j = i + 1; j < ordered.length; j++) {
+        const back = ordered[j];
+        if (Math.abs(front.d - back.d) >= 2.45) continue;
+        const gap = this.track.signedDistanceS(back.s, front.s);
+        const minSpacing = (front.style.l + back.style.l) * 0.5 + 1.85;
+        if (gap >= -1.0 && gap < minSpacing) {
+          back.s = this.track.wrapS(front.s - minSpacing);
+          back.speedKmh = Math.min(back.speedKmh, front.speedKmh);
+          if (front.isBlocked) back.isBlocked = true;
+        }
+      }
+    }
+
+    // 4. Sync visuals, detect overtakes, and compute Stau count & total jam length (meters)
+    let stauLengthMeters = 0;
+    for (const car of this.cars) {
       const updatedDist = this.track.signedDistanceS(car.s, player.s);
-      if (updatedDist > 2.5 && updatedDist < 36) {
+
+      // Detect when a pursuing NPC successfully overtakes the player!
+      if (car.wasBehind && updatedDist < -2.2 && updatedDist > -20 && car.overtakeAwardCooldown <= 0) {
+        car.wasBehind = false;
+        car.overtakeAwardCooldown = 6.0;
+        if (callbacks?.onNpcOvertookPlayer) callbacks.onNpcOvertookPlayer(car);
+      }
+
+      if (updatedDist > 2.5 && updatedDist < 62) {
         trappedCount++;
         if (updatedDist < closestBehindDist) closestBehindDist = updatedDist;
+        if (updatedDist > stauLengthMeters) stauLengthMeters = updatedDist;
       }
 
       const flashPulse = Math.sin(performance.now() * 0.022 + car.id) > 0;
@@ -385,7 +621,7 @@ export class TrafficManager {
       this.syncMesh(car);
     }
 
-    return { trappedCount, closestBehindDist };
+    return { trappedCount, closestBehindDist, stauLengthMeters: Math.round(stauLengthMeters) };
   }
 
   triggerShockHonkNear(playerS) {

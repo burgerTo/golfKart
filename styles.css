@@ -245,6 +245,14 @@ html, body {
   white-space: nowrap;
 }
 
+.status-chip.fever {
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+  border-color: #fff;
+  color: #fff;
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.65);
+  animation: pulse 0.45s infinite alternate;
+}
+
 /* Dash / Speedometer */
 .hud-dash {
   bottom: 18px;
@@ -371,6 +379,12 @@ html, body {
   color: #082f49;
 }
 
+.popup-item.penalty {
+  background: linear-gradient(135deg, #991b1b, #dc2626);
+  color: #fff;
+  border-color: #fca5a5;
+}
+
 #zone-banner {
   position: absolute;
   top: 118px;
@@ -380,10 +394,37 @@ html, body {
   border-radius: 12px;
   font-size: 15px;
   font-weight: 900;
-  background: rgba(15, 23, 42, 0.88);
+  background: rgba(15, 23, 42, 0.9);
   border: 2px solid var(--yellow);
   color: var(--yellow);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  text-align: center;
+  min-width: 240px;
+}
+
+.zone-progress-track {
+  margin-top: 6px;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  overflow: hidden;
+}
+
+.zone-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #facc15, #f97316);
+  transition: width 0.05s linear;
+}
+
+.zone-progress-fill.green {
+  background: linear-gradient(90deg, #4ade80, #16a34a);
+}
+
+.zone-progress-fill.done {
+  background: linear-gradient(90deg, #fde047, #ffffff);
 }
 
 #countdown-overlay {

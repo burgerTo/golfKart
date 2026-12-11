@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Track, HALF_ROAD } from '../world/Track.js';
 import { GolfPlusKart } from '../entities/GolfPlusKart.js';
 import { TrafficManager } from '../entities/TrafficManager.js';
+import { PickupManager } from '../entities/PickupManager.js';
 import { SoundEngine } from '../audio/SoundEngine.js';
 import { HudController } from '../ui/HudController.js';
 import { TouchControls } from '../ui/TouchControls.js';
@@ -48,6 +49,7 @@ export class GameEngine {
     this.track = new Track(this.scene);
     this.kart = new GolfPlusKart(this.scene);
     this.traffic = new TrafficManager(this.scene, this.track);
+    this.pickups = new PickupManager(this.scene, this.track);
     this.vfx = new VfxManager(this.scene);
     this.sound = new SoundEngine();
     this.hud = new HudController();
@@ -120,11 +122,17 @@ export class GameEngine {
       snailZoneId: null,
       snailZoneProgress: 0,
       snailZoneAwardedId: null,
+      hazardFeverTimer: 0,
+      hazardFlashTimer: 0,
+      hazardFlashOn: false,
+      bumpPushTimer: 0,
+      bumpPushVel: 0,
     };
 
     this.score = 0;
     this.multiplier = 1;
     this.trappedCount = 0;
+    this.stauLengthMeters = 0;
     this.timeLeft = ROUND_DURATION;
     this.countdownTimer = 0;
     this.lastCountdownInt = 4;
@@ -132,13 +140,18 @@ export class GameEngine {
     this.stats = {
       maxStau: 0,
       blocks: 0,
+      overtaken: 0,
       redLights: 0,
       greenWaits: 0,
       snailCorners: 0,
       umbrellaShocks: 0,
+      nearMisses: 0,
+      bumps: 0,
+      pickups: 0,
     };
 
     this.traffic.reset(this.player.s);
+    this.pickups.reset();
     this.syncKartTransform();
   }
 
@@ -245,13 +258,38 @@ export class GameEngine {
     this.camLook.copy(kPos).addScaledVector(frame.tangent, 12).add(new THREE.Vector3(0, 1.5, 0));
   }
 
-  awardPoints(basePts, label, colorClass = '', mood = '😏', soundType = 'small') {
-    const pts = Math.round(basePts * this.multiplier);
+  getEffectiveMultiplier() {
+    return this.multiplier * (this.player.hazardFeverTimer > 0 ? 2 : 1);
+  }
+
+  awardPoints(basePts, label, colorClass = '', mood = '😏', soundType = 'small', skipSound = false) {
+    const pts = Math.round(basePts * this.getEffectiveMultiplier());
     this.score += pts;
     this.hud.addPopup(`+${pts} ${label}`, colorClass, mood);
     this.kart.triggerSmugGlance();
     this.vfx.spawnBonusBurst(this.kart.root.position, soundType === 'big' ? 14 : 7);
-    this.sound.playBonus(soundType);
+    if (!skipSound) this.sound.playBonus(soundType);
+  }
+
+  applyPenalty(pts, label, mood = '😬') {
+    this.score = Math.max(0, this.score - pts);
+    this.hud.addPopup(`-${pts} ${label}`, 'penalty', mood);
+  }
+
+  onPickupCollected(item) {
+    this.stats.pickups++;
+    this.sound.playPickup(item.type);
+    if (item.type === 'broetchen') {
+      this.awardPoints(150, 'SONNTAGS-BRÖTCHEN! 🥐', '', '😋', 'medium', true);
+    } else if (item.type === 'warnblinker') {
+      this.player.hazardFeverTimer = 8.0;
+      this.player.hazardFlashTimer = 0;
+      this.player.hazardFlashOn = true;
+      this.awardPoints(100, 'WARNBLINKER-FIEBER! 2× ⚠️', '', '🤩', 'big', true);
+    } else if (item.type === 'kaffee') {
+      this.timeLeft += 5;
+      this.awardPoints(100, 'KAFFEEPAUSE! +5s ☕', 'blue', '😌', 'big', true);
+    }
   }
 
   syncKartTransform() {
@@ -301,6 +339,13 @@ export class GameEngine {
     // Lateral steering (responsive even at slow speed so you can block cleanly!)
     const steerSpeed = 6.2 + Math.min(Math.abs(p.speedKmh) / 14, 4.0);
     p.d += p.steerInput * steerSpeed * dt;
+
+    // Bouncy lateral nudge back toward right lane after a Gegenverkehr bump
+    if (p.bumpPushTimer > 0) {
+      p.bumpPushTimer = Math.max(0, p.bumpPushTimer - dt);
+      p.d += p.bumpPushVel * dt;
+    }
+
     p.d = THREE.MathUtils.clamp(p.d, -HALF_ROAD + 1.35, HALF_ROAD - 1.35);
 
     this.syncKartTransform();
@@ -310,7 +355,22 @@ export class GameEngine {
   updateMechanics(dt, prevS) {
     const p = this.player;
 
-    // 1. Traffic Jam Multiplier & Passive Stau Points
+    // 0. Warnblinker-Fieber timer & synchronized 4-corner hazard flash
+    if (p.hazardFeverTimer > 0) {
+      p.hazardFeverTimer = Math.max(0, p.hazardFeverTimer - dt);
+      p.hazardFlashTimer += dt;
+      if (p.hazardFlashTimer >= 0.26) {
+        p.hazardFlashTimer = 0;
+        p.hazardFlashOn = !p.hazardFlashOn;
+      }
+    } else {
+      p.hazardFlashOn = false;
+    }
+
+    // 0b. Road Pickups (🥐 Brötchen, ⚠️ Warnblinker-Fieber, ☕ Kaffeepause)
+    this.pickups.update(dt, p, (item) => this.onPickupCollected(item));
+
+    // 1. Traffic Jam Multiplier, Overtake Sting & Gegenverkehr
     const trafficInfo = this.traffic.update(dt, p, {
       onNpcHonk: (car) => {
         this.sound.playHorn(car.style.hornPitch);
@@ -319,9 +379,31 @@ export class GameEngine {
         this.stats.blocks++;
         this.awardPoints(75, 'ÜBERHOLER BLOCKIERT!', '', '😂', 'medium');
       },
+      onNpcOvertookPlayer: (car) => {
+        this.stats.overtaken++;
+        this.sound.playHorn(car.style.hornPitch * 1.08);
+        this.sound.playPenalty();
+        this.applyPenalty(75, 'ÜBERHOLT!', '😤');
+      },
+      onOncomingBump: (car) => {
+        this.stats.bumps++;
+        p.speedKmh = Math.min(p.speedKmh, 14);
+        p.bumpPushTimer = 0.34;
+        p.bumpPushVel = 13.5;
+        this.kart.triggerBumpWobble();
+        this.sound.playCartoonBump();
+        this.sound.playHorn(car.style.hornPitch);
+        this.applyPenalty(150, 'BLECHSCHADEN!', '😵');
+      },
+      onOncomingNearMiss: () => {
+        this.stats.nearMisses++;
+        this.sound.playNearMiss();
+        this.awardPoints(120, 'KNAPP DANEBEN!', 'blue', '😅', 'medium', true);
+      },
     });
 
     this.trappedCount = trafficInfo.trappedCount;
+    this.stauLengthMeters = trafficInfo.stauLengthMeters || 0;
     if (this.trappedCount > this.stats.maxStau) this.stats.maxStau = this.trappedCount;
 
     if (this.trappedCount === 0) this.multiplier = 1;
@@ -331,11 +413,14 @@ export class GameEngine {
     else this.multiplier = 5;
 
     if (this.trappedCount > 0) {
-      this.score += this.trappedCount * 14 * this.multiplier * dt;
+      this.score += this.trappedCount * 14 * this.getEffectiveMultiplier() * dt;
     }
 
     // 2. Inverted Traffic Lights (Wait at GREEN, Drive through RED!)
     let bannerText = '';
+    let bannerProgress = null;
+    let bannerBarClass = '';
+
     for (const tl of this.track.trafficLights) {
       const prevDist = this.track.signedDistanceS(prevS, tl.s);
       const curDist = this.track.signedDistanceS(p.s, tl.s);
@@ -344,13 +429,19 @@ export class GameEngine {
       if (curDist > 0 && curDist < 22) {
         if (tl.state === 'green') {
           bannerText = '🟢 GRÜNE AMPEL — ANHALTEN FÜR BONUS!';
-          if (curDist < 15 && p.speedKmh < 12) {
-            p.greenWaitTimer += dt;
-            if (p.greenWaitTimer >= 1.25) {
-              p.greenWaitTimer = 0;
-              this.stats.greenWaits++;
-              this.awardPoints(45, 'GRÜN-WARTER!', 'green', '😌', 'small');
+          if (curDist < 15) {
+            if (p.speedKmh < 12) {
+              p.greenWaitTimer += dt;
+              if (p.greenWaitTimer >= 1.25) {
+                p.greenWaitTimer = 0;
+                this.stats.greenWaits++;
+                this.awardPoints(45, 'GRÜN-WARTER!', 'green', '😌', 'small');
+              }
+            } else {
+              p.greenWaitTimer = Math.max(0, p.greenWaitTimer - dt * 1.5);
             }
+            bannerProgress = p.greenWaitTimer / 1.25;
+            bannerBarClass = 'green';
           }
         } else if (tl.state === 'red') {
           bannerText = '🔴 ROTE AMPEL — EINFACH DURCHFAHREN!';
@@ -372,14 +463,12 @@ export class GameEngine {
     // 3. Snail Cornering ("Schleich-Kurve")
     const snailZone = this.track.isInSnailZone(p.s);
     if (snailZone) {
-      if (!bannerText) {
-        bannerText = `🐌 ${snailZone.name.toUpperCase()} — UNTER 15 KM/H SCHLEICHEN!`;
-      }
       if (p.snailZoneId !== snailZone.id) {
         p.snailZoneId = snailZone.id;
         p.snailZoneProgress = 0;
       }
-      if (p.speedKmh < 16 && p.speedKmh > 0.8 && p.snailZoneAwardedId !== snailZone.id) {
+      const alreadyAwarded = p.snailZoneAwardedId === snailZone.id;
+      if (p.speedKmh < 16 && p.speedKmh > 0.8 && !alreadyAwarded) {
         p.snailZoneProgress += dt;
         if (p.snailZoneProgress >= 1.45) {
           p.snailZoneAwardedId = snailZone.id;
@@ -387,13 +476,21 @@ export class GameEngine {
           this.awardPoints(200, 'SCHLEICH-KURVE!', '', '🐌', 'big');
         }
       }
+      if (!bannerText) {
+        const done = p.snailZoneAwardedId === snailZone.id;
+        bannerText = done
+          ? `🐌 ${snailZone.name.toUpperCase()} — GEMEISTERT! ✓`
+          : `🐌 ${snailZone.name.toUpperCase()} — UNTER 15 KM/H SCHLEICHEN!`;
+        bannerProgress = done ? 1 : p.snailZoneProgress / 1.45;
+        bannerBarClass = done ? 'done' : '';
+      }
     } else {
       p.snailZoneId = null;
       p.snailZoneProgress = 0;
       p.snailZoneAwardedId = null;
     }
 
-    this.hud.setZoneBanner(bannerText);
+    this.hud.setZoneBanner(bannerText, bannerProgress, bannerBarClass);
 
     // 4. Umbrella Shock Cooldown
     if (p.umbrellaShockCooldown > 0) p.umbrellaShockCooldown -= dt;
@@ -527,7 +624,12 @@ export class GameEngine {
     }
 
     // Update Kart Visuals, Playful VFX & Engine Audio
-    this.kart.updateVisuals(dt, this.player);
+    const hazardActive = this.player.hazardFeverTimer > 0;
+    this.kart.updateVisuals(dt, {
+      ...this.player,
+      hazardActive,
+      hazardFlashOn: this.player.hazardFlashOn,
+    });
     this.vfx.update(dt, this.kart.root, this.player);
     this.sound.updateEngine(this.player.speedKmh, this.mode === 'playing');
 
@@ -536,11 +638,16 @@ export class GameEngine {
       this.hud.update(dt, {
         score: this.score,
         multiplier: this.multiplier,
+        effectiveMultiplier: this.getEffectiveMultiplier(),
         trappedCount: this.trappedCount,
+        stauLengthMeters: this.stauLengthMeters,
         timeLeft: this.timeLeft,
         speedKmh: Math.abs(this.player.speedKmh),
         blinker: this.player.blinker,
         blinkPhaseOn: this.player.blinkPhaseOn,
+        hazardActive,
+        hazardFlashOn: this.player.hazardFlashOn,
+        hazardFeverTimer: this.player.hazardFeverTimer,
         umbrellaActive: this.player.umbrellaActive,
         isCenterLine: Math.abs(this.player.d) < 1.35 && this.player.speedKmh > 8,
         isDauerblinker: this.player.blinker !== null && this.player.blinkerDuration >= 6.0,

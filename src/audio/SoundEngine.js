@@ -405,4 +405,95 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + dur + 0.02);
   }
+
+  playPenalty() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [330, 247];
+    notes.forEach((freq, idx) => {
+      const t = now + idx * 0.1;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.86, t + 0.12);
+      gain.gain.setValueAtTime(0.075, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    });
+  }
+
+  playCartoonBump() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Low bouncy thud + cartoon boing
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(175, now);
+    thud.frequency.exponentialRampToValueAtTime(48, now + 0.18);
+    thudGain.gain.setValueAtTime(0.24, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    thud.connect(thudGain);
+    thudGain.connect(this.ctx.destination);
+    thud.start(now);
+    thud.stop(now + 0.24);
+
+    const boing = this.ctx.createOscillator();
+    const boingGain = this.ctx.createGain();
+    boing.type = 'triangle';
+    boing.frequency.setValueAtTime(220, now + 0.04);
+    boing.frequency.exponentialRampToValueAtTime(420, now + 0.13);
+    boing.frequency.exponentialRampToValueAtTime(190, now + 0.28);
+    boingGain.gain.setValueAtTime(0.12, now + 0.04);
+    boingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+    boing.connect(boingGain);
+    boingGain.connect(this.ctx.destination);
+    boing.start(now + 0.04);
+    boing.stop(now + 0.32);
+  }
+
+  playNearMiss() {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.11);
+    gain.gain.setValueAtTime(0.09, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.18);
+  }
+
+  playPickup(kind = 'broetchen') {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const seq =
+      kind === 'warnblinker'
+        ? [523.25, 659.25, 783.99, 1046.5, 1318.5]
+        : kind === 'kaffee'
+        ? [440, 554.37, 659.25, 880]
+        : [659.25, 880, 1174.66];
+
+    seq.forEach((freq, idx) => {
+      const t = now + idx * 0.055;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.1, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.18);
+    });
+  }
 }

@@ -52,7 +52,12 @@
       <!-- Center: Live Bonus Popups & Countdown -->
       <div id="popup-feed"></div>
       <div id="countdown-overlay" class="hidden"></div>
-      <div id="zone-banner" class="hidden"></div>
+      <div id="zone-banner" class="hidden">
+        <div id="zone-banner-text"></div>
+        <div id="zone-progress-track" class="zone-progress-track hidden">
+          <div id="zone-progress-fill" class="zone-progress-fill"></div>
+        </div>
+      </div>
 
       <!-- Bottom-Left: Driver Portrait + Active Statuses -->
       <div class="hud-driver">
@@ -129,11 +134,9 @@
             <span class="hero-umbrella-badge">☂️</span>
           </div>
           <div class="rules-list">
-            <div class="rule-item">🚗 <strong>Stau-Chef:</strong> Blockiere Überholer — jedes Auto im Stau erhöht deinen Multiplikator!</div>
-            <div class="rule-item">🚦 <strong>Ampel-Rebell:</strong> Bei <strong>GRÜN</strong> warten, bei <strong>ROT</strong> durchfahren!</div>
-            <div class="rule-item">🐌 <strong>Schleich-Kurve:</strong> In markierten Kurven unter 15 km/h bremsen!</div>
-            <div class="rule-item">☂️ <strong>Regenschirm-Bremse:</strong> Mit <code>Leertaste</code> Schirm aufspannen &amp; Drängler schocken!</div>
-            <div class="rule-item">💡 <strong>Dauerblinker &amp; Mittelspur:</strong> Blinker anlassen (<code>Q</code>/<code>E</code>) &amp; schön auf der Mittellinie bleiben!</div>
+            <div class="rule-item">🚗 <strong>Stau-Chef:</strong> Blockiere Überholer im Rückspiegel — je länger der Stau, desto höher dein Multiplikator!</div>
+            <div class="rule-item">🚦 <strong>Ampel-Rebell:</strong> Bei <strong>GRÜN</strong> bremsen &amp; warten, bei <strong>ROT</strong> einfach durchfahren!</div>
+            <div class="rule-item">☂️ <strong>Regenschirm-Bremse:</strong> Schirm aufspannen (<code>Leertaste</code>) zum Ausbremsen &amp; Drängler-Schock!</div>
           </div>
         </div>
 

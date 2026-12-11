@@ -1103,7 +1103,11 @@ export class GolfPlusKart {
     this.glanceTimer = 1.35;
   }
 
-  updateVisuals(dt, { speedKmh, steerInput, isBraking, umbrellaActive, blinker, blinkPhaseOn }) {
+  triggerBumpWobble() {
+    this.bumpWobbleTimer = 0.65;
+  }
+
+  updateVisuals(dt, { speedKmh, steerInput, isBraking, umbrellaActive, blinker, blinkPhaseOn, hazardActive = false, hazardFlashOn = false }) {
     // Spin wheels proportionally to speed
     const wheelDelta = (speedKmh / 3.6) * dt * 2.25;
     for (const w of this.wheels) {
@@ -1115,11 +1119,19 @@ export class GolfPlusKart {
       p.rotation.y = THREE.MathUtils.lerp(p.rotation.y, -steerInput * 0.42, Math.min(1, dt * 12));
     }
 
-    // Playful Mario-Kart suspension roll & pitch
-    const targetRoll = steerInput * Math.min(speedKmh / 45, 1) * 0.095;
+    // Playful Mario-Kart suspension roll, pitch & cartoon bump bounce!
+    if (this.bumpWobbleTimer > 0) {
+      this.bumpWobbleTimer = Math.max(0, this.bumpWobbleTimer - dt);
+    }
+    const wobbleAmp = this.bumpWobbleTimer ? this.bumpWobbleTimer / 0.65 : 0;
+    const bumpRoll = wobbleAmp > 0 ? Math.sin(wobbleAmp * Math.PI * 5) * 0.26 * wobbleAmp : 0;
+    const bumpHop = wobbleAmp > 0 ? Math.abs(Math.sin(wobbleAmp * Math.PI * 2)) * 0.42 * wobbleAmp : 0;
+
+    const targetRoll = steerInput * Math.min(speedKmh / 45, 1) * 0.095 + bumpRoll;
     const targetPitch = isBraking || umbrellaActive ? 0.062 : -Math.min(speedKmh / 85, 0.032);
-    this.chassis.rotation.z = THREE.MathUtils.lerp(this.chassis.rotation.z, targetRoll, Math.min(1, dt * 10));
+    this.chassis.rotation.z = THREE.MathUtils.lerp(this.chassis.rotation.z, targetRoll, Math.min(1, dt * 14));
     this.chassis.rotation.x = THREE.MathUtils.lerp(this.chassis.rotation.x, targetPitch, Math.min(1, dt * 10));
+    this.chassis.position.y = bumpHop;
 
     // Twin-round LED taillights + 3rd brake light flare vividly when braking!
     const brakeIntensity = isBraking || umbrellaActive ? 3.2 : 0.75;
@@ -1127,14 +1139,14 @@ export class GolfPlusKart {
       m.emissiveIntensity = brakeIntensity;
     }
 
-    // Turn signals (front, rear, AND side mirrors!)
-    const leftLit = blinker === 'left' && blinkPhaseOn;
-    const rightLit = blinker === 'right' && blinkPhaseOn;
+    // Turn signals (front, rear, AND side mirrors!) — all 4 flash together during Warnblinker-Fieber!
+    const leftLit = (hazardActive && hazardFlashOn) || (blinker === 'left' && blinkPhaseOn);
+    const rightLit = (hazardActive && hazardFlashOn) || (blinker === 'right' && blinkPhaseOn);
     for (const m of this.leftBlinkerMats) {
-      m.emissiveIntensity = leftLit ? 3.2 : 0.0;
+      m.emissiveIntensity = leftLit ? 3.5 : 0.0;
     }
     for (const m of this.rightBlinkerMats) {
-      m.emissiveIntensity = rightLit ? 3.2 : 0.0;
+      m.emissiveIntensity = rightLit ? 3.5 : 0.0;
     }
 
     // 3D Comic Driver head animation:
