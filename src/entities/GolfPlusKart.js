@@ -66,6 +66,44 @@ function createBadgeTexture(text, align = 'left') {
   return tex;
 }
 
+function createUmbrellaCanopyTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+
+  // Sunny bright yellow umbrella fabric with subtle warm top-to-rim shading
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#ffe14d');
+  grad.addColorStop(0.55, '#ffd426');
+  grad.addColorStop(1, '#f3b70a');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Subtle alternating panel sheen & 8 clean golden-amber seam lines (no black ribs sticking out!)
+  const panels = 8;
+  const panelW = 256 / panels;
+  for (let i = 0; i < panels; i++) {
+    if (i % 2 === 1) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.fillRect(i * panelW, 0, panelW, 256);
+    }
+    const x = i * panelW;
+    ctx.fillStyle = 'rgba(176, 110, 0, 0.32)';
+    ctx.fillRect(x - 1, 0, 2, 256);
+  }
+
+  // Clean subtle stitched hem along the rim
+  ctx.fillStyle = 'rgba(176, 110, 0, 0.34)';
+  ctx.fillRect(0, 248, 256, 8);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 4;
+  return tex;
+}
+
 function createDriverSkinTexture() {
   const c = document.createElement('canvas');
   c.width = 256;
@@ -903,68 +941,162 @@ export class GolfPlusKart {
 
   buildYellowUmbrella() {
     // Iconic bright yellow SICK-style umbrella held right in the driver's raised right hand!
+    // Closed & sleek while cruising; pops wide open into a scalloped parachute dome on Super Brake!
     this.umbrellaPivot = new THREE.Group();
     this.umbrellaPivot.position.set(-0.18, 2.02, -0.04);
 
-    // Chrome telescopic shaft
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.036, 1.48, 10), this.chromeMat);
-    pole.position.y = 0.62;
+    // Chrome telescopic shaft + subtle dark grip inside the driver's hand
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, 1.48, 10), this.chromeMat);
+    pole.position.y = 0.78;
     this.umbrellaPivot.add(pole);
 
-    // Canopy group (scales wide open & tilts back on Spacebar Airbrake!)
-    this.canopyGroup = new THREE.Group();
-    this.canopyGroup.position.set(0, 1.32, 0);
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.24, 10), this.darkTrimMat);
+    grip.position.y = 0.32;
+    this.umbrellaPivot.add(grip);
 
-    // Smooth curved dome canopy via LatheGeometry (much more rounded & authentic than a sharp cone!)
-    const domePts = [];
-    const domeSegs = 8;
-    for (let i = 0; i <= domeSegs; i++) {
-      const t = i / domeSegs;
-      const r = t * 1.24;
-      const y = 0.34 - Math.pow(t, 1.75) * 0.44;
-      domePts.push(new THREE.Vector2(r, y));
+    // Sliding chrome runner collar along the shaft
+    this.umbrellaRunner = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.046, 0.046, 0.08, 12),
+      this.chromeMat
+    );
+    this.umbrellaRunner.position.y = 0.56;
+    this.umbrellaPivot.add(this.umbrellaRunner);
+
+    // Morphable 16-segment canopy (8 rib lines + 8 mid-panels):
+    // Pleated folded yellow umbrella when closed -> wide scalloped dome when open!
+    const radialSegs = 16;
+    const ringSegs = 8;
+    const stride = radialSegs + 1;
+    const vertCount = (ringSegs + 1) * stride;
+
+    this.umbrellaClosedPos = new Float32Array(vertCount * 3);
+    this.umbrellaOpenPos = new Float32Array(vertCount * 3);
+    const positions = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+
+    for (let i = 0; i <= ringSegs; i++) {
+      const u = i / ringSegs;
+      for (let j = 0; j <= radialSegs; j++) {
+        const idx = i * stride + j;
+        const phi = (j / radialSegs) * Math.PI * 2;
+        const sinP = Math.sin(phi);
+        const cosP = Math.cos(phi);
+        const isRib = j % 2 === 0;
+
+        // Closed state: sleek pleated yellow folded umbrella around the upper shaft
+        const closedBaseR = 0.024 + Math.sin(u * Math.PI * 0.72) * 0.125;
+        const pleat = (isRib ? 1 : -1) * 0.16 * Math.sin(u * Math.PI);
+        const rClosed = closedBaseR * (1 + pleat);
+        const yClosed = 1.48 - u * 0.88;
+
+        this.umbrellaClosedPos[idx * 3] = sinP * rClosed;
+        this.umbrellaClosedPos[idx * 3 + 1] = yClosed;
+        this.umbrellaClosedPos[idx * 3 + 2] = cosP * rClosed;
+
+        // Open state: wide curved dome with classic scalloped 8-panel umbrella rim
+        const openBaseR = 0.004 + u * 1.72;
+        const openBaseY = 1.58 - Math.pow(u, 1.75) * 0.56;
+        const rOpen = isRib ? openBaseR : openBaseR * (1 - 0.055 * u * u);
+        const yOpen = isRib ? openBaseY : openBaseY + 0.055 * Math.pow(u, 2.4);
+
+        this.umbrellaOpenPos[idx * 3] = sinP * rOpen;
+        this.umbrellaOpenPos[idx * 3 + 1] = yOpen;
+        this.umbrellaOpenPos[idx * 3 + 2] = cosP * rOpen;
+
+        // Start in closed state
+        positions[idx * 3] = this.umbrellaClosedPos[idx * 3];
+        positions[idx * 3 + 1] = this.umbrellaClosedPos[idx * 3 + 1];
+        positions[idx * 3 + 2] = this.umbrellaClosedPos[idx * 3 + 2];
+
+        uvs[idx * 2] = j / radialSegs;
+        uvs[idx * 2 + 1] = 1 - u;
+      }
     }
-    const canopyGeo = new THREE.LatheGeometry(domePts, 8);
+
+    const indices = [];
+    for (let i = 0; i < ringSegs; i++) {
+      for (let j = 0; j < radialSegs; j++) {
+        const a = i * stride + j;
+        const b = (i + 1) * stride + j;
+        const c = (i + 1) * stride + (j + 1);
+        const d = i * stride + (j + 1);
+        indices.push(a, b, d, b, c, d);
+      }
+    }
+
+    this.umbrellaGeo = new THREE.BufferGeometry();
+    this.umbrellaGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.umbrellaGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    this.umbrellaGeo.setIndex(indices);
+    this.umbrellaGeo.computeVertexNormals();
+
     const yellowMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffd426,
+      color: 0xffffff,
+      map: createUmbrellaCanopyTexture(),
       emissive: 0x5c4200,
-      emissiveIntensity: 0.18,
-      roughness: 0.32,
-      metalness: 0.05,
-      clearcoat: 0.35,
+      emissiveIntensity: 0.16,
+      roughness: 0.34,
+      metalness: 0.04,
+      clearcoat: 0.32,
       side: THREE.DoubleSide,
     });
 
-    const canopy = new THREE.Mesh(canopyGeo, yellowMat);
-    canopy.castShadow = true;
-    this.canopyGroup.add(canopy);
+    this.umbrellaCanopy = new THREE.Mesh(this.umbrellaGeo, yellowMat);
+    this.umbrellaCanopy.castShadow = true;
+    this.umbrellaCanopy.frustumCulled = false;
+    this.umbrellaPivot.add(this.umbrellaCanopy);
 
-    // Dark ferrule tip on top + runner hub underneath
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.18, 10), this.darkTrimMat);
-    tip.position.y = 0.42;
-    this.canopyGroup.add(tip);
+    // Sleek chrome ferrule tip at the crown (no bulky black spikes!)
+    this.umbrellaTip = new THREE.Group();
+    const tipCap = new THREE.Mesh(new THREE.SphereGeometry(0.032, 10, 8), this.chromeMat);
+    this.umbrellaTip.add(tipCap);
+    const tipPin = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.026, 0.12, 10), this.chromeMat);
+    tipPin.position.y = 0.06;
+    this.umbrellaTip.add(tipPin);
+    this.umbrellaTip.position.y = 1.48;
+    this.umbrellaPivot.add(this.umbrellaTip);
 
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.08, 10), this.darkTrimMat);
-    hub.position.y = 0.12;
-    this.canopyGroup.add(hub);
+    // Neat yellow fastening strap around the closed umbrella (fades/shrinks away when opening!)
+    this.umbrellaStrap = new THREE.Group();
+    const strapBand = new THREE.Mesh(
+      new THREE.TorusGeometry(0.145, 0.020, 8, 18),
+      createToyMaterial(0xeab308, { roughness: 0.45 })
+    );
+    strapBand.rotation.x = Math.PI / 2;
+    this.umbrellaStrap.add(strapBand);
+    const strapButton = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), this.chromeMat);
+    strapButton.position.set(0, 0, -0.155);
+    this.umbrellaStrap.add(strapButton);
+    this.umbrellaStrap.position.y = 0.96;
+    this.umbrellaPivot.add(this.umbrellaStrap);
 
-    // 8 dark underside metal ribs & bead tips tucked cleanly under the dome (just like the photo!)
-    const ribMat = createToyMaterial(0x334155, { roughness: 0.45, metalness: 0.5 });
-    for (let i = 0; i < 8; i++) {
-      const ang = (i / 8) * Math.PI * 2;
-      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.022, 1.16), ribMat);
-      rib.position.set(Math.sin(ang) * 0.56, 0.01, Math.cos(ang) * 0.56);
-      rib.rotation.y = ang;
-      rib.rotation.x = 0.32;
-      this.canopyGroup.add(rib);
+    this.lastUmbrellaOpen = -1;
+    this.updateUmbrellaMesh(0);
 
-      const bead = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), this.darkTrimMat);
-      bead.position.set(Math.sin(ang) * 1.24, -0.10, Math.cos(ang) * 1.24);
-      this.canopyGroup.add(bead);
-    }
-
-    this.umbrellaPivot.add(this.canopyGroup);
     this.chassis.add(this.umbrellaPivot);
+  }
+
+  updateUmbrellaMesh(openAmount) {
+    const posAttr = this.umbrellaGeo.attributes.position;
+    const arr = posAttr.array;
+    const closed = this.umbrellaClosedPos;
+    const open = this.umbrellaOpenPos;
+
+    for (let k = 0; k < arr.length; k++) {
+      arr[k] = closed[k] + (open[k] - closed[k]) * openAmount;
+    }
+    posAttr.needsUpdate = true;
+    this.umbrellaGeo.computeVertexNormals();
+
+    // Sync crown ferrule tip, sliding runner collar, and closed fastening strap
+    this.umbrellaTip.position.y = THREE.MathUtils.lerp(1.48, 1.58, openAmount);
+    this.umbrellaRunner.position.y = THREE.MathUtils.lerp(0.56, 1.24, openAmount);
+
+    const strapFactor = Math.max(0, 1 - openAmount * 4.5);
+    this.umbrellaStrap.visible = strapFactor > 0.02;
+    if (this.umbrellaStrap.visible) {
+      this.umbrellaStrap.scale.setScalar(strapFactor);
+    }
   }
 
   triggerSmugGlance() {
@@ -1017,15 +1149,19 @@ export class GolfPlusKart {
     this.headPivot.rotation.z = -steerInput * 0.22 + Math.sin(this.bobblePhase) * 0.04 + smugTilt;
     this.headPivot.position.y = 0.88 + Math.abs(Math.sin(this.bobblePhase)) * 0.035;
 
-    // Yellow umbrella animation: pops WIDE open & tilts back like a parachute on Spacebar!
+    // Yellow umbrella animation: visible & neatly closed while driving; pops WIDE open on Super Brake!
     const targetOpen = umbrellaActive ? 1 : 0;
-    this.umbrellaOpenAmount = THREE.MathUtils.lerp(this.umbrellaOpenAmount, targetOpen, Math.min(1, dt * 11));
+    this.umbrellaOpenAmount = THREE.MathUtils.lerp(this.umbrellaOpenAmount, targetOpen, Math.min(1, dt * 12));
+    if (Math.abs(this.umbrellaOpenAmount - targetOpen) < 0.001) {
+      this.umbrellaOpenAmount = targetOpen;
+    }
 
-    const canopyScaleXZ = THREE.MathUtils.lerp(1.0, 1.46, this.umbrellaOpenAmount);
-    const canopyScaleY = THREE.MathUtils.lerp(1.0, 1.32, this.umbrellaOpenAmount);
-    this.canopyGroup.scale.set(canopyScaleXZ, canopyScaleY, canopyScaleXZ);
+    if (Math.abs(this.umbrellaOpenAmount - this.lastUmbrellaOpen) > 0.0005) {
+      this.updateUmbrellaMesh(this.umbrellaOpenAmount);
+      this.lastUmbrellaOpen = this.umbrellaOpenAmount;
+    }
 
-    this.umbrellaPivot.rotation.x = THREE.MathUtils.lerp(-0.08, -0.76, this.umbrellaOpenAmount);
+    this.umbrellaPivot.rotation.x = THREE.MathUtils.lerp(-0.10, -0.76, this.umbrellaOpenAmount);
     this.umbrellaPivot.rotation.z = -steerInput * 0.18 + Math.sin(this.bobblePhase * 0.7) * 0.04;
   }
 }

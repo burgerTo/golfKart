@@ -1,4 +1,4 @@
-const CACHE_NAME = 'golf-plus-kart-v1';
+const CACHE_NAME = 'golf-plus-kart-v3';
 
 const PRECACHE_ASSETS = [
   './',
@@ -7,7 +7,6 @@ const PRECACHE_ASSETS = [
   './manifest.webmanifest',
   './vendor/three.module.min.js',
   './assets/driver-comic.png',
-  './assets/driver-face.png',
   './src/main.js',
   './src/game/GameEngine.js',
   './src/world/Track.js',
@@ -46,19 +45,16 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  // Network-first so local/live updates appear immediately, with offline cache fallback
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const networkFetch = fetch(event.request)
-        .then((response) => {
-          if (response && response.status === 200 && response.type === 'basic') {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached);
-
-      return cached || networkFetch;
-    })
+    fetch(event.request)
+      .then((response) => {
+        if (response && response.status === 200 && response.type === 'basic') {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+        }
+        return response;
+      })
+      .catch(() => caches.match(event.request))
   );
 });
