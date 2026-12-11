@@ -86,9 +86,37 @@ export class PickupManager {
     this.scene.add(this.group);
 
     this.textures = {};
+    this.sharedMats = {};
+    this.orbGeo = new THREE.OctahedronGeometry(0.92, 1);
+    this.ringGeo = new THREE.TorusGeometry(1.08, 0.085, 8, 20);
+    this.padGeo = new THREE.CircleGeometry(1.15, 16);
+
     for (const key of Object.keys(PICKUP_DEFS)) {
       const def = PICKUP_DEFS[key];
-      this.textures[key] = createPickupSpriteTexture(def.emoji, def.bg, def.border);
+      const tex = createPickupSpriteTexture(def.emoji, def.bg, def.border);
+      this.textures[key] = tex;
+      this.sharedMats[key] = {
+        orb: new THREE.MeshStandardMaterial({
+          color: def.orbColor,
+          emissive: def.ringColor,
+          emissiveIntensity: 0.35,
+          roughness: 0.18,
+          metalness: 0.08,
+          transparent: true,
+          opacity: 0.42,
+        }),
+        ring: createToyMaterial(def.ringColor, {
+          emissive: def.ringColor,
+          emissiveIntensity: 0.55,
+          roughness: 0.25,
+        }),
+        sprite: new THREE.SpriteMaterial({ map: tex, transparent: true }),
+        pad: new THREE.MeshBasicMaterial({
+          color: def.ringColor,
+          transparent: true,
+          opacity: 0.28,
+        }),
+      };
     }
 
     this.items = PICKUP_SPAWNS.map((spec, idx) => this.createItem(spec, idx));
@@ -97,6 +125,7 @@ export class PickupManager {
 
   createItem(spec, idx) {
     const def = PICKUP_DEFS[spec.type];
+    const mats = this.sharedMats[spec.type];
     const s = spec.u * this.track.length;
     const worldPos = this.track.worldPositionAt(s, spec.d, 1.35);
 
@@ -104,45 +133,21 @@ export class PickupManager {
     root.position.copy(worldPos);
 
     // Translucent glowing Mario-Kart-style bubble shell
-    const orbMat = new THREE.MeshPhysicalMaterial({
-      color: def.orbColor,
-      emissive: def.ringColor,
-      emissiveIntensity: 0.35,
-      roughness: 0.15,
-      metalness: 0.05,
-      transparent: true,
-      opacity: 0.42,
-      clearcoat: 1.0,
-    });
-    const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.92, 1), orbMat);
+    const orb = new THREE.Mesh(this.orbGeo, mats.orb);
     root.add(orb);
 
     // Spinning halo ring around the pickup
-    const ringMat = createToyMaterial(def.ringColor, {
-      emissive: def.ringColor,
-      emissiveIntensity: 0.55,
-      roughness: 0.25,
-    });
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.08, 0.085, 10, 24), ringMat);
+    const ring = new THREE.Mesh(this.ringGeo, mats.ring);
     ring.rotation.x = Math.PI / 2.6;
     root.add(ring);
 
     // Crisp floating icon medallion inside the bubble
-    const sprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: this.textures[spec.type], transparent: true })
-    );
+    const sprite = new THREE.Sprite(mats.sprite);
     sprite.scale.set(1.45, 1.45, 1);
     root.add(sprite);
 
     // Ground shadow/glow pad on road
-    const pad = new THREE.Mesh(
-      new THREE.CircleGeometry(1.15, 20),
-      new THREE.MeshBasicMaterial({
-        color: def.ringColor,
-        transparent: true,
-        opacity: 0.28,
-      })
-    );
+    const pad = new THREE.Mesh(this.padGeo, mats.pad);
     pad.rotation.x = -Math.PI / 2;
     pad.position.y = -1.28;
     root.add(pad);

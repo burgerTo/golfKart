@@ -1,4 +1,4 @@
-const CACHE_NAME = 'golf-plus-kart-v6';
+const CACHE_NAME = 'golf-plus-kart-v7';
 
 const PRECACHE_ASSETS = [
   './',

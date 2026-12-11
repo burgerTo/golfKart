@@ -24,10 +24,10 @@ export class GameEngine {
       antialias: !this.isMobile || window.devicePixelRatio < 2,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobile ? 1.5 : 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, this.isMobile ? 1.25 : 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
 
@@ -43,6 +43,28 @@ export class GameEngine {
     this.camera = new THREE.PerspectiveCamera(aspect < 1 ? 74 : 62, aspect, 0.2, 750);
     this.camPos = new THREE.Vector3();
     this.camLook = new THREE.Vector3();
+
+    // Reusable scratch objects to avoid per-frame GC allocations
+    this._sampleFrame = {
+      s: 0,
+      pos: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      curvature: 0,
+    };
+    this._desiredPos = new THREE.Vector3();
+    this._desiredLook = new THREE.Vector3();
+    this._kartVisualState = {
+      speedKmh: 0,
+      steerInput: 0,
+      isBraking: false,
+      umbrellaActive: false,
+      blinker: null,
+      blinkPhaseOn: false,
+      hazardActive: false,
+      hazardFlashOn: false,
+    };
+    this._hudState = {};
 
     this.setupLights();
 
@@ -80,20 +102,22 @@ export class GameEngine {
     this.scene.add(hemi);
 
     const sun = new THREE.DirectionalLight(0xfff3cc, 1.6);
-    sun.position.set(85, 135, 65);
+    sun.position.set(42, 68, 32);
     sun.castShadow = true;
-    const shadowSize = this.isMobile ? 1024 : 2048;
+    const shadowSize = this.isMobile ? 512 : 1024;
     sun.shadow.mapSize.width = shadowSize;
     sun.shadow.mapSize.height = shadowSize;
     sun.shadow.bias = -0.0005;
-    sun.shadow.camera.near = 20;
-    sun.shadow.camera.far = 360;
-    const d = 140;
+    sun.shadow.camera.near = 10;
+    sun.shadow.camera.far = 170;
+    const d = 52;
     sun.shadow.camera.left = -d;
     sun.shadow.camera.right = d;
     sun.shadow.camera.top = d;
     sun.shadow.camera.bottom = -d;
     this.scene.add(sun);
+    this.scene.add(sun.target);
+    this.sunLight = sun;
 
     // Subtle cool sky rim-light from opposite side for chunky rounded Mario-Kart pop!
     const rim = new THREE.DirectionalLight(0x93c5fd, 0.55);
@@ -293,9 +317,12 @@ export class GameEngine {
   }
 
   syncKartTransform() {
-    const frame = this.track.sampleAt(this.player.s);
-    const pos = frame.pos.clone().addScaledVector(frame.right, this.player.d);
-    this.kart.root.position.set(pos.x, 0, pos.z);
+    const frame = this.track.sampleAt(this.player.s, this._sampleFrame);
+    this.kart.root.position.set(
+      frame.pos.x + frame.right.x * this.player.d,
+      0,
+      frame.pos.z + frame.right.z * this.player.d
+    );
 
     // Slight visual yaw when steering laterally
     const baseYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
@@ -562,23 +589,23 @@ export class GameEngine {
     }
 
     // Classic Mario Kart chase camera behind the Golf Plus
-    const frame = this.track.sampleAt(this.player.s);
+    const frame = this.track.sampleAt(this.player.s, this._sampleFrame);
     const kPos = this.kart.root.position;
 
-    const desiredPos = kPos
-      .clone()
+    this._desiredPos
+      .copy(kPos)
       .addScaledVector(frame.tangent, -9.6)
-      .addScaledVector(frame.right, -this.player.steerInput * 0.7)
-      .add(new THREE.Vector3(0, 4.6, 0));
+      .addScaledVector(frame.right, -this.player.steerInput * 0.7);
+    this._desiredPos.y += 4.6;
 
-    const desiredLook = kPos
-      .clone()
-      .addScaledVector(frame.tangent, 12)
-      .add(new THREE.Vector3(0, 1.5, 0));
+    this._desiredLook
+      .copy(kPos)
+      .addScaledVector(frame.tangent, 12);
+    this._desiredLook.y += 1.5;
 
     const smooth = Math.min(1, dt * 7.5);
-    this.camPos.lerp(desiredPos, smooth);
-    this.camLook.lerp(desiredLook, smooth);
+    this.camPos.lerp(this._desiredPos, smooth);
+    this.camLook.lerp(this._desiredLook, smooth);
 
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
@@ -586,6 +613,10 @@ export class GameEngine {
 
   loop(now) {
     requestAnimationFrame(this.loop);
+    if (document.hidden) {
+      this.lastTime = now;
+      return;
+    }
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
 
@@ -623,40 +654,55 @@ export class GameEngine {
       }
     }
 
-    // Update Kart Visuals, Playful VFX & Engine Audio
-    const hazardActive = this.player.hazardFeverTimer > 0;
-    this.kart.updateVisuals(dt, {
-      ...this.player,
-      hazardActive,
-      hazardFlashOn: this.player.hazardFlashOn,
-    });
-    this.vfx.update(dt, this.kart.root, this.player);
-    this.sound.updateEngine(this.player.speedKmh, this.mode === 'playing');
+    // Update Kart Visuals, Playful VFX & Engine Audio (reusing state object)
+    const p = this.player;
+    const hazardActive = p.hazardFeverTimer > 0;
+    const kv = this._kartVisualState;
+    kv.speedKmh = p.speedKmh;
+    kv.steerInput = p.steerInput;
+    kv.isBraking = p.isBraking;
+    kv.umbrellaActive = p.umbrellaActive;
+    kv.blinker = p.blinker;
+    kv.blinkPhaseOn = p.blinkPhaseOn;
+    kv.hazardActive = hazardActive;
+    kv.hazardFlashOn = p.hazardFlashOn;
+
+    this.kart.updateVisuals(dt, kv);
+    this.vfx.update(dt, this.kart.root, p);
+    this.sound.updateEngine(p.speedKmh, this.mode === 'playing');
+
+    // Keep tight directional shadow frustum centered on the player's Golf Plus
+    if (this.sunLight) {
+      const kp = this.kart.root.position;
+      this.sunLight.target.position.set(kp.x, 0, kp.z);
+      this.sunLight.position.set(kp.x + 42, 68, kp.z + 32);
+    }
 
     // Update HUD while playing / countdown
     if (this.mode === 'playing' || this.mode === 'countdown') {
-      this.hud.update(dt, {
-        score: this.score,
-        multiplier: this.multiplier,
-        effectiveMultiplier: this.getEffectiveMultiplier(),
-        trappedCount: this.trappedCount,
-        stauLengthMeters: this.stauLengthMeters,
-        timeLeft: this.timeLeft,
-        speedKmh: Math.abs(this.player.speedKmh),
-        blinker: this.player.blinker,
-        blinkPhaseOn: this.player.blinkPhaseOn,
-        hazardActive,
-        hazardFlashOn: this.player.hazardFlashOn,
-        hazardFeverTimer: this.player.hazardFeverTimer,
-        umbrellaActive: this.player.umbrellaActive,
-        isCenterLine: Math.abs(this.player.d) < 1.35 && this.player.speedKmh > 8,
-        isDauerblinker: this.player.blinker !== null && this.player.blinkerDuration >= 6.0,
-        inSnailZone: this.track.isInSnailZone(this.player.s) !== null,
-        player: this.player,
-        trafficCars: this.traffic.cars,
-        track: this.track,
-      });
-      this.touch.syncBlinkerVisuals(this.player.blinker, this.player.blinkPhaseOn);
+      const hs = this._hudState;
+      hs.score = this.score;
+      hs.multiplier = this.multiplier;
+      hs.effectiveMultiplier = this.getEffectiveMultiplier();
+      hs.trappedCount = this.trappedCount;
+      hs.stauLengthMeters = this.stauLengthMeters;
+      hs.timeLeft = this.timeLeft;
+      hs.speedKmh = Math.abs(p.speedKmh);
+      hs.blinker = p.blinker;
+      hs.blinkPhaseOn = p.blinkPhaseOn;
+      hs.hazardActive = hazardActive;
+      hs.hazardFlashOn = p.hazardFlashOn;
+      hs.hazardFeverTimer = p.hazardFeverTimer;
+      hs.umbrellaActive = p.umbrellaActive;
+      hs.isCenterLine = Math.abs(p.d) < 1.35 && p.speedKmh > 8;
+      hs.isDauerblinker = p.blinker !== null && p.blinkerDuration >= 6.0;
+      hs.inSnailZone = this.track.isInSnailZone(p.s) !== null;
+      hs.player = p;
+      hs.trafficCars = this.traffic.cars;
+      hs.track = this.track;
+
+      this.hud.update(dt, hs);
+      this.touch.syncBlinkerVisuals(p.blinker, p.blinkPhaseOn);
     }
 
     this.updateCamera(dt);

@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import {
   createToyMaterial,
-  createGlassMaterial,
   createRoundedBoxGeometry,
 } from '../graphics/StylizedMaterials.js';
 
@@ -84,7 +83,7 @@ function createRoadTexture() {
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -138,11 +137,20 @@ function createSpeedSignTexture(num) {
   return new THREE.CanvasTexture(c);
 }
 
+function freezeStaticTree(root) {
+  root.traverse((obj) => {
+    obj.updateMatrix();
+    obj.matrixAutoUpdate = false;
+  });
+}
+
 export class Track {
   constructor(scene) {
     this.scene = scene;
     this.group = new THREE.Group();
     scene.add(this.group);
+
+    this.cloudTimeUniform = { value: 0 };
 
     // Closed-loop German Dorf & Landstraße circuit (~980m)
     const waypoints = [
@@ -207,16 +215,23 @@ export class Track {
     this.buildRoadMesh();
     this.buildStartArch();
     this.buildSnailCornerMarkers();
-    lightSpecs.forEach((spec, idx) => this.buildTrafficLight(idx, spec.u, spec.initialOffset));
+    this.buildTrafficLights(lightSpecs);
     this.buildVillageAndScenery();
     this.buildClouds();
+
+    // Freeze static world matrices so Three.js skips traversing/recomputing static transforms every frame
+    freezeStaticTree(this.group);
   }
 
   wrapS(s) {
     return ((s % this.length) + this.length) % this.length;
   }
 
-  sampleAt(s) {
+  /**
+   * Samples track frame at arc-length `s`.
+   * Pass a reusable `out` object ({ pos, tangent, right }) to avoid per-frame allocations.
+   */
+  sampleAt(s, out = null) {
     const ws = this.wrapS(s);
     const f = (ws / this.length) * this.sampleCount;
     const i0 = Math.floor(f) % this.sampleCount;
@@ -226,12 +241,21 @@ export class Track {
     const a = this.samples[i0];
     const b = this.samples[i1];
 
-    const pos = new THREE.Vector3().lerpVectors(a.pos, b.pos, alpha);
-    const tangent = new THREE.Vector3().lerpVectors(a.tangent, b.tangent, alpha).normalize();
-    const right = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
-    const curvature = THREE.MathUtils.lerp(a.curvature, b.curvature, alpha);
+    const target = out || {
+      s: 0,
+      pos: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      curvature: 0,
+    };
 
-    return { s: ws, pos, tangent, right, curvature };
+    target.s = ws;
+    target.pos.lerpVectors(a.pos, b.pos, alpha);
+    target.tangent.lerpVectors(a.tangent, b.tangent, alpha).normalize();
+    target.right.set(-target.tangent.z, 0, target.tangent.x).normalize();
+    target.curvature = THREE.MathUtils.lerp(a.curvature, b.curvature, alpha);
+
+    return target;
   }
 
   worldPositionAt(s, d = 0, y = 0) {
@@ -255,13 +279,11 @@ export class Track {
   }
 
   buildTerrain() {
-    // Lush painted Mario-Kart sunny meadow ground
-    const groundGeo = new THREE.CircleGeometry(480, 64);
-    const groundMat = createToyMaterial(0xffffff, {
+    // Lush painted Mario-Kart sunny meadow ground (Lambert is fast & bright)
+    const groundGeo = new THREE.CircleGeometry(480, 48);
+    const groundMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
       map: createGrassTexture(),
-      roughness: 0.92,
-      metalness: 0.0,
-      envMapIntensity: 0.25,
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
@@ -269,11 +291,14 @@ export class Track {
     ground.receiveShadow = true;
     this.group.add(ground);
 
-    // Smooth rounded Nintendo-style rolling dome hills (no harsh cones!)
-    const hillMat1 = createToyMaterial(0x4cb842, { roughness: 0.88, envMapIntensity: 0.2 });
-    const hillMat2 = createToyMaterial(0x6ad457, { roughness: 0.88, envMapIntensity: 0.2 });
-    const hillMat3 = createToyMaterial(0x3ea63e, { roughness: 0.9, envMapIntensity: 0.2 });
-    const hillMats = [hillMat1, hillMat2, hillMat3];
+    // Smooth rounded Nintendo-style rolling dome hills (instanced into 1 draw call!)
+    const hillGeo = new THREE.SphereGeometry(1, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.52);
+    const hillMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const hillColors = [
+      new THREE.Color(0x4cb842),
+      new THREE.Color(0x6ad457),
+      new THREE.Color(0x3ea63e),
+    ];
 
     const hillPositions = [
       [-165, -145, 95, 34],
@@ -286,16 +311,19 @@ export class Track {
       [195, -310, 95, 34],
       [-60, -290, 90, 30],
     ];
+    const hillsInst = new THREE.InstancedMesh(hillGeo, hillMat, hillPositions.length);
+    const dummy = new THREE.Object3D();
     hillPositions.forEach(([x, z, r, h], idx) => {
-      const hill = new THREE.Mesh(
-        new THREE.SphereGeometry(r, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.52),
-        hillMats[idx % hillMats.length]
-      );
-      hill.scale.set(1, h / r, 1);
-      hill.position.set(x, -2.5, z);
-      hill.receiveShadow = true;
-      this.group.add(hill);
+      dummy.position.set(x, -2.5, z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(r, h, r);
+      dummy.updateMatrix();
+      hillsInst.setMatrixAt(idx, dummy.matrix);
+      hillsInst.setColorAt(idx, hillColors[idx % hillColors.length]);
     });
+    hillsInst.instanceMatrix.needsUpdate = true;
+    if (hillsInst.instanceColor) hillsInst.instanceColor.needsUpdate = true;
+    this.group.add(hillsInst);
   }
 
   buildRoadMesh() {
@@ -312,6 +340,8 @@ export class Track {
     const curbIndices = [];
 
     const curbWidth = 1.2;
+    const redCol = new THREE.Color(0xe11d48);
+    const whiteCol = new THREE.Color(0xf8fafc);
 
     for (let i = 0; i <= segments; i++) {
       const s = (i / segments) * this.length;
@@ -326,8 +356,7 @@ export class Track {
       uvs.push(0, v, 1, v);
 
       // Left & right curbs (alternating red/white Mario Kart style)
-      const isRed = Math.floor(i / 2) % 2 === 0;
-      const col = isRed ? new THREE.Color(0xe11d48) : new THREE.Color(0xf8fafc);
+      const col = Math.floor(i / 2) % 2 === 0 ? redCol : whiteCol;
 
       const leftOuter = pos.clone().addScaledVector(right, -(HALF_ROAD + curbWidth));
       const rightOuter = pos.clone().addScaledVector(right, HALF_ROAD + curbWidth);
@@ -347,9 +376,7 @@ export class Track {
         indices.push(base + 1, base + 3, base + 2);
 
         const cb = i * 4;
-        // Left curb quad
         curbIndices.push(cb, cb + 1, cb + 4, cb + 1, cb + 5, cb + 4);
-        // Right curb quad
         curbIndices.push(cb + 2, cb + 3, cb + 6, cb + 3, cb + 7, cb + 6);
       }
     }
@@ -389,33 +416,34 @@ export class Track {
 
     const pillarMat = createToyMaterial(0xf8fafc, { roughness: 0.45 });
     const accentMat = createToyMaterial(0xffd426, { roughness: 0.35 });
+    const pillarGeo = new THREE.CylinderGeometry(0.48, 0.56, 8.6, 14);
+    const capGeo = new THREE.SphereGeometry(0.68, 12, 10);
 
     for (const side of [-1, 1]) {
       const px = side * (HALF_ROAD + 1.5);
-      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.56, 8.6, 16), pillarMat);
+      const pillar = new THREE.Mesh(pillarGeo, pillarMat);
       pillar.position.set(px, 4.3, 0);
       pillar.castShadow = true;
       arch.add(pillar);
 
-      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.68, 14, 12), accentMat);
+      const cap = new THREE.Mesh(capGeo, accentMat);
       cap.position.set(px, 8.9, 0);
       arch.add(cap);
     }
 
     const bannerTex = createSignTexture('SONNTAGSHAUSEN', 'GOLF PLUS KART • 30 km/h', '#ffd426', '#111827', '#1e293b');
     const bannerFrame = new THREE.Mesh(
-      createRoundedBoxGeometry(ROAD_WIDTH + 3.8, 2.7, 0.72, 0.22, 3),
+      createRoundedBoxGeometry(ROAD_WIDTH + 3.8, 2.7, 0.72, 0.22, 2),
       createToyMaterial(0x1e293b, { roughness: 0.45 })
     );
     bannerFrame.position.set(0, 7.8, 0);
     bannerFrame.castShadow = true;
     arch.add(bannerFrame);
 
+    const faceGeo = new THREE.PlaneGeometry(ROAD_WIDTH + 3.2, 2.3);
+    const faceMat = new THREE.MeshLambertMaterial({ map: bannerTex });
     for (const sz of [-0.37, 0.37]) {
-      const face = new THREE.Mesh(
-        new THREE.PlaneGeometry(ROAD_WIDTH + 3.2, 2.3),
-        new THREE.MeshStandardMaterial({ map: bannerTex, roughness: 0.4 })
-      );
+      const face = new THREE.Mesh(faceGeo, faceMat);
       face.position.set(0, 7.8, sz);
       if (sz < 0) face.rotation.y = Math.PI;
       arch.add(face);
@@ -427,8 +455,17 @@ export class Track {
   buildSnailCornerMarkers() {
     const signTex = createSignTexture('SCHLEICH-KURVE', 'UNTER 15 KM/H!', '#ffd426', '#111827', '#dc2626');
     const poleMat = new THREE.MeshLambertMaterial({ color: 0x64748b });
+    const boardMat = new THREE.MeshLambertMaterial({ map: signTex });
     const chevronMat = new THREE.MeshLambertMaterial({ color: 0xffd426 });
     const stripMat = new THREE.MeshBasicMaterial({ color: 0xffd426, transparent: true, opacity: 0.32 });
+
+    const poleGeo = new THREE.CylinderGeometry(0.14, 0.14, 4.2, 8);
+    const boardGeo = new THREE.BoxGeometry(4.6, 1.8, 0.2);
+
+    const steps = 10;
+    const padMatrices = [];
+    const postMatrices = [];
+    const dummy = new THREE.Object3D();
 
     for (const zone of this.snailZones) {
       // Entry sign
@@ -437,144 +474,165 @@ export class Track {
       signGroup.position.copy(entry.pos).addScaledVector(entry.right, HALF_ROAD + 2.6);
       signGroup.rotation.y = Math.atan2(-entry.tangent.x, -entry.tangent.z);
 
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 4.2, 8), poleMat);
+      const pole = new THREE.Mesh(poleGeo, poleMat);
       pole.position.y = 2.1;
-      const board = new THREE.Mesh(
-        new THREE.BoxGeometry(4.6, 1.8, 0.2),
-        new THREE.MeshLambertMaterial({ map: signTex })
-      );
+      const board = new THREE.Mesh(boardGeo, boardMat);
       board.position.y = 4.2;
       signGroup.add(pole, board);
       this.group.add(signGroup);
 
-      // Subtle yellow dashed zone markers along the curve so the player knows they are inside
-      const steps = 10;
+      // Collect instanced road pads & yellow posts
       for (let i = 0; i <= steps; i++) {
         const s = THREE.MathUtils.lerp(zone.startS, zone.endS, i / steps);
         const f = this.sampleAt(s);
 
-        const pad = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_WIDTH - 1.5, 2.2), stripMat);
-        pad.rotation.x = -Math.PI / 2;
-        pad.rotation.z = -Math.atan2(f.tangent.x, f.tangent.z);
-        pad.position.set(f.pos.x, 0.04, f.pos.z);
-        this.group.add(pad);
+        dummy.position.set(f.pos.x, 0.04, f.pos.z);
+        dummy.rotation.set(-Math.PI / 2, 0, -Math.atan2(f.tangent.x, f.tangent.z));
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        padMatrices.push(dummy.matrix.clone());
 
-        // Roadside yellow posts on both sides
         if (i % 2 === 0) {
           for (const side of [-1, 1]) {
-            const p = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.6, 0.45), chevronMat);
             const wp = f.pos.clone().addScaledVector(f.right, side * (HALF_ROAD + 1.8));
-            p.position.set(wp.x, 0.8, wp.z);
-            this.group.add(p);
+            dummy.position.set(wp.x, 0.8, wp.z);
+            dummy.rotation.set(0, 0, 0);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            postMatrices.push(dummy.matrix.clone());
           }
         }
       }
     }
+
+    // 1 draw call for all 44 road pads
+    const padGeo = new THREE.PlaneGeometry(ROAD_WIDTH - 1.5, 2.2);
+    const padInst = new THREE.InstancedMesh(padGeo, stripMat, padMatrices.length);
+    padMatrices.forEach((m, i) => padInst.setMatrixAt(i, m));
+    padInst.instanceMatrix.needsUpdate = true;
+    this.group.add(padInst);
+
+    // 1 draw call for all 48 roadside posts
+    const postGeo = new THREE.BoxGeometry(0.45, 1.6, 0.45);
+    const postInst = new THREE.InstancedMesh(postGeo, chevronMat, postMatrices.length);
+    postMatrices.forEach((m, i) => postInst.setMatrixAt(i, m));
+    postInst.instanceMatrix.needsUpdate = true;
+    this.group.add(postInst);
   }
 
-  buildTrafficLight(id, u, initialOffset) {
-    const s = u * this.length;
-    const frame = this.sampleAt(s);
-
-    const gantry = new THREE.Group();
-    gantry.position.copy(frame.pos);
-    gantry.rotation.y = Math.atan2(frame.tangent.x, frame.tangent.z);
-
+  buildTrafficLights(lightSpecs) {
+    // Shared geometries & materials across all 4 traffic light gantries
     const metalMat = new THREE.MeshLambertMaterial({ color: 0x334155 });
-    const leftPole = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 7.6, 8), metalMat);
-    leftPole.position.set(-HALF_ROAD - 1.4, 3.8, 0);
-    leftPole.castShadow = true;
+    const housingMat = new THREE.MeshLambertMaterial({ color: 0x111827 });
+    const stopMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
 
-    const rightPole = leftPole.clone();
-    rightPole.position.x = HALF_ROAD + 1.4;
+    const poleGeo = new THREE.CylinderGeometry(0.24, 0.28, 7.6, 8);
+    const beamGeo = new THREE.BoxGeometry(ROAD_WIDTH + 3.4, 0.45, 0.45);
+    const housingGeo = createRoundedBoxGeometry(1.48, 3.55, 1.04, 0.22, 2);
+    const bulbGeo = new THREE.SphereGeometry(0.42, 10, 8);
+    const stopLineGeo = new THREE.PlaneGeometry(ROAD_WIDTH - 0.8, 0.9);
+    const stripeGeo = new THREE.PlaneGeometry(1.1, 3.6);
 
-    const beam = new THREE.Mesh(new THREE.BoxGeometry(ROAD_WIDTH + 3.4, 0.45, 0.45), metalMat);
-    beam.position.set(0, 7.4, 0);
+    lightSpecs.forEach((spec, id) => {
+      const s = spec.u * this.length;
+      const frame = this.sampleAt(s);
 
-    // Two overhead signal boxes (facing approaching player from -Z in local space)
-    const housingMat = createToyMaterial(0x111827, { roughness: 0.45 });
-    const lampMeshes = { red: [], yellow: [], green: [] };
+      const gantry = new THREE.Group();
+      gantry.position.copy(frame.pos);
+      gantry.rotation.y = Math.atan2(frame.tangent.x, frame.tangent.z);
 
-    for (const xOff of [-3.0, 3.0]) {
-      const box = new THREE.Mesh(createRoundedBoxGeometry(1.48, 3.55, 1.04, 0.22, 3), housingMat);
-      box.position.set(xOff, 6.2, 0);
-      gantry.add(box);
+      const leftPole = new THREE.Mesh(poleGeo, metalMat);
+      leftPole.position.set(-HALF_ROAD - 1.4, 3.8, 0);
 
+      const rightPole = new THREE.Mesh(poleGeo, metalMat);
+      rightPole.position.set(HALF_ROAD + 1.4, 3.8, 0);
+
+      const beam = new THREE.Mesh(beamGeo, metalMat);
+      beam.position.set(0, 7.4, 0);
+
+      // Share 1 material per lamp color per gantry (instead of 2 duplicates per gantry)
       const colors = [
         { key: 'red', y: 7.2, on: 0xff2222, off: 0x3a0d0d },
         { key: 'yellow', y: 6.2, on: 0xffd426, off: 0x3d3006 },
         { key: 'green', y: 5.2, on: 0x22ff55, off: 0x0a3817 },
       ];
-
+      const lampMats = {};
       for (const c of colors) {
-        const mat = new THREE.MeshStandardMaterial({
-          color: c.off,
-          emissive: c.off,
-          emissiveIntensity: 0.2,
-          roughness: 0.3,
-        });
-        const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 12), mat);
-        bulb.position.set(xOff, c.y, -0.45);
-        gantry.add(bulb);
-        lampMeshes[c.key].push({ mat, onColor: c.on, offColor: c.off });
+        lampMats[c.key] = {
+          mat: new THREE.MeshStandardMaterial({
+            color: c.off,
+            emissive: c.off,
+            emissiveIntensity: 0.2,
+            roughness: 0.3,
+          }),
+          onColor: c.on,
+          offColor: c.off,
+        };
       }
-    }
 
-    // White stop line + zebra stripes on the road
-    const stopLine = new THREE.Mesh(
-      new THREE.PlaneGeometry(ROAD_WIDTH - 0.8, 0.9),
-      new THREE.MeshBasicMaterial({ color: 0xffffff })
-    );
-    stopLine.rotation.x = -Math.PI / 2;
-    stopLine.position.set(0, 0.05, -2.5);
-    gantry.add(stopLine);
+      for (const xOff of [-3.0, 3.0]) {
+        const box = new THREE.Mesh(housingGeo, housingMat);
+        box.position.set(xOff, 6.2, 0);
+        gantry.add(box);
 
-    for (let x = -5.5; x <= 5.5; x += 2.2) {
-      const stripe = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.1, 3.6),
-        new THREE.MeshBasicMaterial({ color: 0xf8fafc })
-      );
-      stripe.rotation.x = -Math.PI / 2;
-      stripe.position.set(x, 0.045, 1.2);
-      gantry.add(stripe);
-    }
+        for (const c of colors) {
+          const bulb = new THREE.Mesh(bulbGeo, lampMats[c.key].mat);
+          bulb.position.set(xOff, c.y, -0.45);
+          gantry.add(bulb);
+        }
+      }
 
-    gantry.add(leftPole, rightPole, beam);
-    this.group.add(gantry);
+      const stopLine = new THREE.Mesh(stopLineGeo, stopMat);
+      stopLine.rotation.x = -Math.PI / 2;
+      stopLine.position.set(0, 0.05, -2.5);
+      gantry.add(stopLine);
 
-    // Cycle: 6.5s GREEN -> 1.8s YELLOW -> 6.5s RED (total 14.8s)
-    const cycleDuration = 14.8;
-    const tl = {
-      id,
-      s,
-      cycleTime: initialOffset % cycleDuration,
-      cycleDuration,
-      state: 'green',
-      lampMeshes,
-      lastCrossedCooldown: 0,
-      update(dt) {
-        this.cycleTime = (this.cycleTime + dt) % this.cycleDuration;
-        if (this.lastCrossedCooldown > 0) this.lastCrossedCooldown -= dt;
+      for (let x = -5.5; x <= 5.5; x += 2.2) {
+        const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+        stripe.rotation.x = -Math.PI / 2;
+        stripe.position.set(x, 0.045, 1.2);
+        gantry.add(stripe);
+      }
 
-        let newState = 'green';
-        if (this.cycleTime < 6.5) newState = 'green';
-        else if (this.cycleTime < 8.3) newState = 'yellow';
-        else newState = 'red';
+      gantry.add(leftPole, rightPole, beam);
+      this.group.add(gantry);
 
-        this.state = newState;
+      // Cycle: 6.5s GREEN -> 1.8s YELLOW -> 6.5s RED (total 14.8s)
+      const cycleDuration = 14.8;
+      const tl = {
+        id,
+        s,
+        cycleTime: spec.initialOffset % cycleDuration,
+        cycleDuration,
+        state: null,
+        lampMats,
+        lastCrossedCooldown: 0,
+        update(dt) {
+          this.cycleTime = (this.cycleTime + dt) % this.cycleDuration;
+          if (this.lastCrossedCooldown > 0) this.lastCrossedCooldown -= dt;
 
-        for (const key of ['red', 'yellow', 'green']) {
-          const active = key === newState;
-          for (const lamp of this.lampMeshes[key]) {
+          let newState = 'green';
+          if (this.cycleTime < 6.5) newState = 'green';
+          else if (this.cycleTime < 8.3) newState = 'yellow';
+          else newState = 'red';
+
+          // Only touch material uniforms when the light actually changes state!
+          if (newState === this.state) return;
+          this.state = newState;
+
+          for (const key of ['red', 'yellow', 'green']) {
+            const active = key === newState;
+            const lamp = this.lampMats[key];
             lamp.mat.color.setHex(active ? lamp.onColor : lamp.offColor);
             lamp.mat.emissive.setHex(active ? lamp.onColor : lamp.offColor);
             lamp.mat.emissiveIntensity = active ? 2.4 : 0.1;
           }
-        }
-      },
-    };
-    tl.update(0);
-    this.trafficLights.push(tl);
+        },
+      };
+      tl.update(0);
+      this.trafficLights.push(tl);
+    });
   }
 
   buildVillageAndScenery() {
@@ -588,20 +646,31 @@ export class Track {
       { u: 0.94, side: -1, name: 'METZGEREI', sub: 'Frische Wurst', wall: 0xfef3c7, roof: 0xb45309, signBg: '#fca5a5' },
     ];
 
+    const housePlacements = [];
+    const pineTrees = [];
+    const leafTrees = [];
+    const speedSigns = [];
+
     for (const sh of shops) {
       const f = this.sampleAt(sh.u * this.length);
       const pos = f.pos.clone().addScaledVector(f.right, sh.side * (HALF_ROAD + 11));
-      const house = this.createGermanHouse(sh.wall, sh.roof, sh.name, sh.sub, sh.signBg);
-      house.position.set(pos.x, 0, pos.z);
-      house.rotation.y = Math.atan2(f.right.x * -sh.side, f.right.z * -sh.side);
-      this.group.add(house);
+      const rotY = Math.atan2(f.right.x * -sh.side, f.right.z * -sh.side);
+      housePlacements.push({
+        x: pos.x,
+        z: pos.z,
+        rotY,
+        scale: 1,
+        wallColor: sh.wall,
+        roofColor: sh.roof,
+        shopTitle: sh.name,
+        shopSub: sh.sub,
+        signBg: sh.signBg,
+      });
     }
 
     // Additional village houses & trees scattered along both sides
     const wallPalette = [0xfef3c7, 0xffe4e6, 0xe0f2fe, 0xf1f5f9, 0xfde68a];
     const roofPalette = [0xb91c1c, 0xc2410c, 0x7c2d12, 0x991b1b];
-    const speed30Tex = createSpeedSignTexture(30);
-    const speed50Tex = createSpeedSignTexture(50);
 
     for (let i = 0; i < 95; i++) {
       const u = i / 95;
@@ -616,42 +685,327 @@ export class Track {
         if (this.isNearRoad(p, HALF_ROAD + 5.5)) continue;
 
         if (seed < 16 && (u < 0.2 || (u > 0.48 && u < 0.6) || u > 0.85)) {
-          const house = this.createGermanHouse(
-            wallPalette[seed % wallPalette.length],
-            roofPalette[seed % roofPalette.length]
-          );
-          house.position.set(p.x, 0, p.z);
-          house.rotation.y = Math.atan2(f.right.x * -side, f.right.z * -side);
-          house.scale.setScalar(0.85 + (seed % 4) * 0.1);
-          this.group.add(house);
+          housePlacements.push({
+            x: p.x,
+            z: p.z,
+            rotY: Math.atan2(f.right.x * -side, f.right.z * -side),
+            scale: 0.85 + (seed % 4) * 0.1,
+            wallColor: wallPalette[seed % wallPalette.length],
+            roofColor: roofPalette[seed % roofPalette.length],
+            shopTitle: null,
+          });
         } else {
-          const tree = this.createTree(seed % 2 === 0);
-          tree.position.set(p.x, 0, p.z);
-          tree.scale.setScalar(0.8 + (seed % 6) * 0.12);
-          this.group.add(tree);
+          const entry = { x: p.x, z: p.z, scale: 0.8 + (seed % 6) * 0.12 };
+          if (seed % 2 === 0) pineTrees.push(entry);
+          else leafTrees.push(entry);
         }
       }
 
       // Speed limit signs every ~12 steps
       if (i % 12 === 3) {
         const spPos = f.pos.clone().addScaledVector(f.right, HALF_ROAD + 2.2);
-        const sign = new THREE.Group();
-        sign.position.set(spPos.x, 0, spPos.z);
-        sign.rotation.y = Math.atan2(-f.tangent.x, -f.tangent.z);
-
-        const pole = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.08, 0.08, 3.2, 6),
-          new THREE.MeshLambertMaterial({ color: 0x94a3b8 })
-        );
-        pole.position.y = 1.6;
-        const disc = new THREE.Mesh(
-          new THREE.CircleGeometry(0.72, 20),
-          new THREE.MeshBasicMaterial({ map: i % 24 === 3 ? speed30Tex : speed50Tex, side: THREE.DoubleSide })
-        );
-        disc.position.set(0, 3.2, 0.08);
-        sign.add(pole, disc);
-        this.group.add(sign);
+        speedSigns.push({
+          x: spPos.x,
+          z: spPos.z,
+          rotY: Math.atan2(-f.tangent.x, -f.tangent.z),
+          is30: i % 24 === 3,
+        });
       }
+    }
+
+    this.buildInstancedHouses(housePlacements);
+    this.buildInstancedTrees(pineTrees, leafTrees);
+    this.buildSpeedSigns(speedSigns);
+  }
+
+  buildInstancedHouses(placements) {
+    const count = placements.length;
+    if (count === 0) return;
+
+    const w = 9.2;
+    const h = 6.2;
+    const d = 7.6;
+
+    // Shared geometries for all houses (GPU instanced -> ~12 draw calls total instead of ~630!)
+    const bodyGeo = createRoundedBoxGeometry(w, h, d, 0.22, 2);
+    const plinthGeo = createRoundedBoxGeometry(w + 0.24, 0.75, d + 0.24, 0.12, 1);
+    const hBeamGeo = new THREE.BoxGeometry(w + 0.18, 0.32, d + 0.18);
+    const vBeamGeo = new THREE.BoxGeometry(0.28, h * 0.45, 0.16);
+    const chimneyGeo = new THREE.BoxGeometry(0.95, 1.8, 0.95);
+    const frameGeo = new THREE.BoxGeometry(1.5, 1.5, 0.16);
+    const paneGeo = new THREE.BoxGeometry(1.22, 1.22, 0.18);
+    const fBoxGeo = new THREE.BoxGeometry(1.55, 0.34, 0.36);
+    const bloomGeo = new THREE.SphereGeometry(0.22, 7, 6);
+    const doorGeo = new THREE.BoxGeometry(1.65, 2.45, 0.22);
+    const knobGeo = new THREE.SphereGeometry(0.11, 6, 6);
+
+    const roofShape = new THREE.Shape();
+    roofShape.moveTo(-w * 0.58, 0);
+    roofShape.lineTo(0, 3.8);
+    roofShape.lineTo(w * 0.58, 0);
+    roofShape.closePath();
+    const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
+      depth: d + 1.0,
+      bevelEnabled: true,
+      bevelThickness: 0.16,
+      bevelSize: 0.14,
+      bevelSegments: 2,
+    });
+    roofGeo.translate(0, 0, -(d + 1.0) / 2);
+
+    // Lightweight Lambert materials (using instanceColor for varied walls & roofs)
+    const whiteLambert = new THREE.MeshLambertMaterial({ color: 0xffffff });
+    const plinthMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+    const beamMat = new THREE.MeshLambertMaterial({ color: 0x643c20 });
+    const chimneyMat = new THREE.MeshLambertMaterial({ color: 0x7c2d12 });
+    const frameMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+    const winMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      roughness: 0.15,
+      metalness: 0.2,
+      envMapIntensity: 0.9,
+    });
+    const boxMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+    const flowerMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+    const doorMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
+    const knobMat = new THREE.MeshLambertMaterial({ color: 0xffd426 });
+
+    const bodyInst = new THREE.InstancedMesh(bodyGeo, whiteLambert, count);
+    bodyInst.receiveShadow = true;
+    const roofInst = new THREE.InstancedMesh(roofGeo, whiteLambert, count);
+    const plinthInst = new THREE.InstancedMesh(plinthGeo, plinthMat, count);
+    const hBeamInst = new THREE.InstancedMesh(hBeamGeo, beamMat, count);
+    const vBeamInst = new THREE.InstancedMesh(vBeamGeo, beamMat, count * 3);
+    const chimneyInst = new THREE.InstancedMesh(chimneyGeo, chimneyMat, count);
+    const frameInst = new THREE.InstancedMesh(frameGeo, frameMat, count * 3);
+    const paneInst = new THREE.InstancedMesh(paneGeo, winMat, count * 3);
+    const fBoxInst = new THREE.InstancedMesh(fBoxGeo, boxMat, count * 3);
+    const bloomInst = new THREE.InstancedMesh(bloomGeo, flowerMat, count * 9);
+    const doorInst = new THREE.InstancedMesh(doorGeo, doorMat, count);
+    const knobInst = new THREE.InstancedMesh(knobGeo, knobMat, count);
+
+    const houseMat4 = new THREE.Matrix4();
+    const localMat4 = new THREE.Matrix4();
+    const finalMat4 = new THREE.Matrix4();
+    const houseObj = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    const setPart = (inst, idx, lx, ly, lz) => {
+      localMat4.makeTranslation(lx, ly, lz);
+      finalMat4.multiplyMatrices(houseMat4, localMat4);
+      inst.setMatrixAt(idx, finalMat4);
+    };
+
+    // Shared shop sign board geometry/material
+    const signBoardGeo = new THREE.BoxGeometry(7.4, 1.8, 0.28);
+    const signBoardMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
+    const signFaceGeo = new THREE.PlaneGeometry(7.0, 1.5);
+
+    const vBeamXs = [-w / 2 + 0.25, 0, w / 2 - 0.25];
+    const winXs = [-2.5, 0, 2.5];
+    const bloomXs = [-0.42, 0, 0.42];
+
+    let vIdx = 0;
+    let wIdx = 0;
+    let bIdx = 0;
+
+    for (let i = 0; i < count; i++) {
+      const hp = placements[i];
+      houseObj.position.set(hp.x, 0, hp.z);
+      houseObj.rotation.set(0, hp.rotY, 0);
+      houseObj.scale.setScalar(hp.scale);
+      houseObj.updateMatrix();
+      houseMat4.copy(houseObj.matrix);
+
+      setPart(bodyInst, i, 0, h / 2, 0);
+      bodyInst.setColorAt(i, col.setHex(hp.wallColor));
+
+      setPart(roofInst, i, 0, h - 0.15, 0);
+      roofInst.setColorAt(i, col.setHex(hp.roofColor));
+
+      setPart(plinthInst, i, 0, 0.36, 0);
+      setPart(hBeamInst, i, 0, h * 0.54, 0);
+      setPart(chimneyInst, i, 2.2, h + 2.5, -1.2);
+      setPart(doorInst, i, 0, 1.35, d / 2 + 0.05);
+      setPart(knobInst, i, 0.52, 1.35, d / 2 + 0.2);
+
+      for (const bx of vBeamXs) {
+        setPart(vBeamInst, vIdx++, bx, h * 0.76, d / 2 + 0.04);
+      }
+
+      for (const wx of winXs) {
+        setPart(frameInst, wIdx, wx, 4.35, d / 2 + 0.04);
+        setPart(paneInst, wIdx, wx, 4.35, d / 2 + 0.06);
+        setPart(fBoxInst, wIdx, wx, 3.48, d / 2 + 0.2);
+        wIdx++;
+
+        for (const fx of bloomXs) {
+          setPart(bloomInst, bIdx++, wx + fx, 3.74, d / 2 + 0.24);
+        }
+      }
+
+      // Unique landmark shop sign (only 6 total)
+      if (hp.shopTitle) {
+        const fg = hp.signBg === '#ef4444' ? '#ffffff' : '#111827';
+        const tex = createSignTexture(hp.shopTitle, hp.shopSub, hp.signBg, fg, '#1e293b');
+        const signGroup = new THREE.Group();
+        signGroup.position.set(hp.x, 0, hp.z);
+        signGroup.rotation.y = hp.rotY;
+        signGroup.scale.setScalar(hp.scale);
+
+        const board = new THREE.Mesh(signBoardGeo, signBoardMat);
+        board.position.set(0, 5.95, d / 2 + 0.22);
+        const signFace = new THREE.Mesh(signFaceGeo, new THREE.MeshLambertMaterial({ map: tex }));
+        signFace.position.set(0, 5.95, d / 2 + 0.37);
+        signGroup.add(board, signFace);
+        this.group.add(signGroup);
+      }
+    }
+
+    const allInst = [
+      bodyInst, roofInst, plinthInst, hBeamInst, vBeamInst,
+      chimneyInst, frameInst, paneInst, fBoxInst, bloomInst,
+      doorInst, knobInst,
+    ];
+    for (const inst of allInst) {
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      this.group.add(inst);
+    }
+  }
+
+  buildInstancedTrees(pineTrees, leafTrees) {
+    const totalTrees = pineTrees.length + leafTrees.length;
+    if (totalTrees === 0) return;
+
+    // 1. All trunks in 1 InstancedMesh
+    const trunkGeo = new THREE.CylinderGeometry(0.32, 0.48, 2.7, 8);
+    const trunkMat = new THREE.MeshLambertMaterial({ color: 0x824c24 });
+    const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, totalTrees);
+
+    const dummy = new THREE.Object3D();
+    let tIdx = 0;
+
+    // 2. Pine foliage (unit cone + tip sphere -> 3 InstancedMeshes for all pine trees!)
+    const pineMat1 = new THREE.MeshLambertMaterial({ color: 0x219142 });
+    const pineMat2 = new THREE.MeshLambertMaterial({ color: 0x2ba84f });
+    const unitConeGeo = new THREE.ConeGeometry(1, 1, 10);
+    const unitSphereGeo = new THREE.SphereGeometry(1, 10, 8);
+
+    const pineCone1 = new THREE.InstancedMesh(unitConeGeo, pineMat1, pineTrees.length * 2);
+    const pineCone2 = new THREE.InstancedMesh(unitConeGeo, pineMat2, pineTrees.length);
+    const pineTips = new THREE.InstancedMesh(unitSphereGeo, pineMat2, pineTrees.length);
+
+    let pc1 = 0;
+    let pc2 = 0;
+    let pt = 0;
+
+    for (const tr of pineTrees) {
+      const s = tr.scale;
+      dummy.rotation.set(0, 0, 0);
+
+      dummy.position.set(tr.x, 1.35 * s, tr.z);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(tIdx++, dummy.matrix);
+
+      // Tier 1 (pineMat1)
+      dummy.position.set(tr.x, 3.4 * s, tr.z);
+      dummy.scale.set(2.35 * s, 2.7 * s, 2.35 * s);
+      dummy.updateMatrix();
+      pineCone1.setMatrixAt(pc1++, dummy.matrix);
+
+      // Tier 2 (pineMat2)
+      dummy.position.set(tr.x, 5.1 * s, tr.z);
+      dummy.scale.set(1.85 * s, 2.4 * s, 1.85 * s);
+      dummy.updateMatrix();
+      pineCone2.setMatrixAt(pc2++, dummy.matrix);
+
+      // Tier 3 (pineMat1)
+      dummy.position.set(tr.x, 6.5 * s, tr.z);
+      dummy.scale.set(1.25 * s, 2.0 * s, 1.25 * s);
+      dummy.updateMatrix();
+      pineCone1.setMatrixAt(pc1++, dummy.matrix);
+
+      // Top tip
+      dummy.position.set(tr.x, 7.45 * s, tr.z);
+      dummy.scale.setScalar(0.45 * s);
+      dummy.updateMatrix();
+      pineTips.setMatrixAt(pt++, dummy.matrix);
+    }
+
+    // 3. Broadleaf foliage (6 puffs per tree -> just 2 InstancedMeshes total!)
+    const leafMat1 = new THREE.MeshLambertMaterial({ color: 0x3ec64c });
+    const leafMat2 = new THREE.MeshLambertMaterial({ color: 0x57db58 });
+    const leafInst1 = new THREE.InstancedMesh(unitSphereGeo, leafMat1, leafTrees.length * 3);
+    const leafInst2 = new THREE.InstancedMesh(unitSphereGeo, leafMat2, leafTrees.length * 3);
+
+    const puffs1 = [
+      [0, 4.3, 0, 1.95],
+      [1.15, 3.8, -0.45, 1.4],
+      [-0.35, 3.85, -1.05, 1.35],
+    ];
+    const puffs2 = [
+      [-1.15, 3.7, 0.55, 1.35],
+      [0.3, 3.7, 1.1, 1.3],
+      [0, 5.45, 0.1, 1.25],
+    ];
+
+    let l1 = 0;
+    let l2 = 0;
+
+    for (const tr of leafTrees) {
+      const s = tr.scale;
+      dummy.rotation.set(0, 0, 0);
+
+      dummy.position.set(tr.x, 1.35 * s, tr.z);
+      dummy.scale.setScalar(s);
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(tIdx++, dummy.matrix);
+
+      for (const [px, py, pz, r] of puffs1) {
+        dummy.position.set(tr.x + px * s, py * s, tr.z + pz * s);
+        dummy.scale.setScalar(r * s);
+        dummy.updateMatrix();
+        leafInst1.setMatrixAt(l1++, dummy.matrix);
+      }
+      for (const [px, py, pz, r] of puffs2) {
+        dummy.position.set(tr.x + px * s, py * s, tr.z + pz * s);
+        dummy.scale.setScalar(r * s);
+        dummy.updateMatrix();
+        leafInst2.setMatrixAt(l2++, dummy.matrix);
+      }
+    }
+
+    const meshes = [trunkInst, pineCone1, pineCone2, pineTips, leafInst1, leafInst2];
+    for (const m of meshes) {
+      m.instanceMatrix.needsUpdate = true;
+      this.group.add(m);
+    }
+  }
+
+  buildSpeedSigns(speedSigns) {
+    if (speedSigns.length === 0) return;
+
+    const speed30Tex = createSpeedSignTexture(30);
+    const speed50Tex = createSpeedSignTexture(50);
+    const poleGeo = new THREE.CylinderGeometry(0.08, 0.08, 3.2, 6);
+    const poleMat = new THREE.MeshLambertMaterial({ color: 0x94a3b8 });
+    const discGeo = new THREE.CircleGeometry(0.72, 16);
+    const mat30 = new THREE.MeshBasicMaterial({ map: speed30Tex, side: THREE.DoubleSide });
+    const mat50 = new THREE.MeshBasicMaterial({ map: speed50Tex, side: THREE.DoubleSide });
+
+    for (const sp of speedSigns) {
+      const sign = new THREE.Group();
+      sign.position.set(sp.x, 0, sp.z);
+      sign.rotation.y = sp.rotY;
+
+      const pole = new THREE.Mesh(poleGeo, poleMat);
+      pole.position.y = 1.6;
+      const disc = new THREE.Mesh(discGeo, sp.is30 ? mat30 : mat50);
+      disc.position.set(0, 3.2, 0.08);
+      sign.add(pole, disc);
+      this.group.add(sign);
     }
   }
 
@@ -666,227 +1020,88 @@ export class Track {
     return false;
   }
 
-  createGermanHouse(wallColor, roofColor, shopTitle = null, shopSub = null, signBg = '#ffd426') {
-    const g = new THREE.Group();
-    const w = 9.2;
-    const h = 6.2;
-    const d = 7.6;
-
-    // Rounded toy-like stucco house body
-    const body = new THREE.Mesh(
-      createRoundedBoxGeometry(w, h, d, 0.22, 3),
-      createToyMaterial(wallColor, { roughness: 0.72 })
-    );
-    body.position.y = h / 2;
-    body.castShadow = true;
-    body.receiveShadow = true;
-    g.add(body);
-
-    // Cozy stone base foundation plinth
-    const plinth = new THREE.Mesh(
-      createRoundedBoxGeometry(w + 0.24, 0.75, d + 0.24, 0.12, 2),
-      createToyMaterial(0x94a3b8, { roughness: 0.85 })
-    );
-    plinth.position.y = 0.36;
-    g.add(plinth);
-
-    // Warm half-timbered Fachwerk beams
-    const beamMat = createToyMaterial(0x643c20, { roughness: 0.78 });
-    const hBeam = new THREE.Mesh(createRoundedBoxGeometry(w + 0.18, 0.32, d + 0.18, 0.06, 2), beamMat);
-    hBeam.position.y = h * 0.54;
-    g.add(hBeam);
-
-    for (const bx of [-w / 2 + 0.25, 0, w / 2 - 0.25]) {
-      const vBeam = new THREE.Mesh(createRoundedBoxGeometry(0.28, h * 0.45, 0.16, 0.04, 2), beamMat);
-      vBeam.position.set(bx, h * 0.76, d / 2 + 0.04);
-      g.add(vBeam);
-    }
-
-    // Overhanging pitched terracotta roof (rounded extruded gable prism!)
-    const roofShape = new THREE.Shape();
-    roofShape.moveTo(-w * 0.58, 0);
-    roofShape.lineTo(0, 3.8);
-    roofShape.lineTo(w * 0.58, 0);
-    roofShape.closePath();
-    const roofGeo = new THREE.ExtrudeGeometry(roofShape, {
-      depth: d + 1.0,
-      bevelEnabled: true,
-      bevelThickness: 0.16,
-      bevelSize: 0.14,
-      bevelSegments: 3,
-    });
-    roofGeo.translate(0, 0, -(d + 1.0) / 2);
-    const roof = new THREE.Mesh(roofGeo, createToyMaterial(roofColor, { roughness: 0.65 }));
-    roof.position.y = h - 0.15;
-    roof.castShadow = true;
-    g.add(roof);
-
-    // Cute chimney on roof
-    const chimney = new THREE.Mesh(
-      createRoundedBoxGeometry(0.95, 1.8, 0.95, 0.1, 2),
-      createToyMaterial(0x7c2d12, { roughness: 0.8 })
-    );
-    chimney.position.set(2.2, h + 2.5, -1.2);
-    g.add(chimney);
-
-    // Glossy sunlit windows with shutters & red geranium flower boxes!
-    const winMat = createGlassMaterial(0x38bdf8, 0.92);
-    const frameMat = createToyMaterial(0xf8fafc, { roughness: 0.5 });
-    const boxMat = createToyMaterial(0x78350f, { roughness: 0.8 });
-    const flowerMat = createToyMaterial(0xef4444, { roughness: 0.6 });
-
-    for (const x of [-2.5, 0, 2.5]) {
-      const frame = new THREE.Mesh(createRoundedBoxGeometry(1.5, 1.5, 0.16, 0.08, 2), frameMat);
-      frame.position.set(x, 4.35, d / 2 + 0.04);
-      g.add(frame);
-
-      const pane = new THREE.Mesh(createRoundedBoxGeometry(1.22, 1.22, 0.18, 0.05, 2), winMat);
-      pane.position.set(x, 4.35, d / 2 + 0.06);
-      g.add(pane);
-
-      // Geranium flower box under each window
-      const fBox = new THREE.Mesh(createRoundedBoxGeometry(1.55, 0.34, 0.36, 0.06, 2), boxMat);
-      fBox.position.set(x, 3.48, d / 2 + 0.2);
-      g.add(fBox);
-
-      for (const fx of [-0.42, 0, 0.42]) {
-        const bloom = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), flowerMat);
-        bloom.position.set(x + fx, 3.74, d / 2 + 0.24);
-        g.add(bloom);
-      }
-    }
-
-    // Rounded wooden front door + brass knob
-    const door = new THREE.Mesh(
-      createRoundedBoxGeometry(1.65, 2.45, 0.22, 0.12, 2),
-      createToyMaterial(0x78350f, { roughness: 0.68 })
-    );
-    door.position.set(0, 1.35, d / 2 + 0.05);
-    g.add(door);
-
-    const knob = new THREE.Mesh(
-      new THREE.SphereGeometry(0.11, 8, 8),
-      createToyMaterial(0xffd426, { roughness: 0.3, metalness: 0.6 })
-    );
-    knob.position.set(0.52, 1.35, d / 2 + 0.2);
-    g.add(knob);
-
-    if (shopTitle) {
-      const fg = signBg === '#ef4444' ? '#ffffff' : '#111827';
-      const tex = createSignTexture(shopTitle, shopSub, signBg, fg, '#1e293b');
-      const board = new THREE.Mesh(
-        createRoundedBoxGeometry(7.4, 1.8, 0.28, 0.14, 2),
-        createToyMaterial(0x1e293b, { roughness: 0.5 })
-      );
-      board.position.set(0, 5.95, d / 2 + 0.22);
-      g.add(board);
-
-      const signFace = new THREE.Mesh(
-        new THREE.PlaneGeometry(7.0, 1.5),
-        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.4 })
-      );
-      signFace.position.set(0, 5.95, d / 2 + 0.37);
-      g.add(signFace);
-    }
-
-    return g;
-  }
-
-  createTree(isPine) {
-    const g = new THREE.Group();
-    const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.32, 0.48, 2.7, 10),
-      createToyMaterial(0x824c24, { roughness: 0.85 })
-    );
-    trunk.position.y = 1.35;
-    trunk.castShadow = true;
-    g.add(trunk);
-
-    if (isPine) {
-      // Plump rounded stylized Mario-Kart pine
-      const pineMat1 = createToyMaterial(0x219142, { roughness: 0.72 });
-      const pineMat2 = createToyMaterial(0x2ba84f, { roughness: 0.72 });
-
-      const tiers = [
-        { y: 3.4, r: 2.35, h: 2.7, mat: pineMat1 },
-        { y: 5.1, r: 1.85, h: 2.4, mat: pineMat2 },
-        { y: 6.5, r: 1.25, h: 2.0, mat: pineMat1 },
-      ];
-      for (const t of tiers) {
-        const cone = new THREE.Mesh(new THREE.ConeGeometry(t.r, t.h, 14), t.mat);
-        cone.position.y = t.y;
-        cone.castShadow = true;
-        g.add(cone);
-      }
-      const topTip = new THREE.Mesh(new THREE.SphereGeometry(0.45, 10, 8), pineMat2);
-      topTip.position.y = 7.45;
-      g.add(topTip);
-    } else {
-      // Lush multi-sphere puffy Mario-Kart broadleaf tree!
-      const leafMat1 = createToyMaterial(0x3ec64c, { roughness: 0.68 });
-      const leafMat2 = createToyMaterial(0x57db58, { roughness: 0.68 });
-      const puffs = [
-        [0, 4.3, 0, 1.95, leafMat1],
-        [-1.15, 3.7, 0.55, 1.35, leafMat2],
-        [1.15, 3.8, -0.45, 1.4, leafMat1],
-        [0.3, 3.7, 1.1, 1.3, leafMat2],
-        [-0.35, 3.85, -1.05, 1.35, leafMat1],
-        [0, 5.45, 0.1, 1.25, leafMat2],
-      ];
-      for (const [x, y, z, r, mat] of puffs) {
-        const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat);
-        puff.position.set(x, y, z);
-        puff.castShadow = true;
-        g.add(puff);
-      }
-    }
-    return g;
-  }
-
   buildClouds() {
-    this.clouds = [];
-    const cloudMat = createToyMaterial(0xffffff, {
-      roughness: 0.9,
-      metalness: 0.0,
+    // All 18 clouds × 5 puffs = 90 puffs in 1 single GPU-instanced draw call,
+    // animated directly in the GPU vertex shader via `uTime` (zero CPU work per frame!).
+    const cloudCount = 18;
+    const puffSpecs = [
+      [-6.5, -0.5, 0, 5.5],
+      [0, 2.2, 0.5, 7.6],
+      [6.8, -0.2, -0.4, 5.8],
+      [-2.8, 0.8, -2.5, 5.2],
+      [3.2, 0.6, 2.2, 5.0],
+    ];
+    const totalPuffs = cloudCount * puffSpecs.length;
+
+    const geo = new THREE.SphereGeometry(1, 10, 8);
+    const orbitData = new Float32Array(totalPuffs * 4);
+
+    const cloudMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
       emissive: 0xfff8e7,
-      emissiveIntensity: 0.18,
+      emissiveIntensity: 0.22,
     });
-    for (let i = 0; i < 18; i++) {
-      const cloud = new THREE.Group();
-      const angle = (i / 18) * Math.PI * 2;
+    const timeUniform = this.cloudTimeUniform;
+    cloudMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = timeUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute vec4 aOrbit;
+          uniform float uTime;`
+        )
+        .replace(
+          '#include <project_vertex>',
+          `vec4 mvPosition = vec4( transformed, 1.0 );
+          #ifdef USE_INSTANCING
+            mvPosition = instanceMatrix * mvPosition;
+            float cAng = aOrbit.x + uTime * aOrbit.w;
+            mvPosition.x += 100.0 + cos(cAng) * aOrbit.y;
+            mvPosition.y += aOrbit.z;
+            mvPosition.z += sin(cAng) * aOrbit.y;
+          #endif
+          mvPosition = modelViewMatrix * mvPosition;
+          gl_Position = projectionMatrix * mvPosition;`
+        );
+    };
+
+    const inst = new THREE.InstancedMesh(geo, cloudMat, totalPuffs);
+    inst.frustumCulled = false;
+
+    const dummy = new THREE.Object3D();
+    let idx = 0;
+    for (let i = 0; i < cloudCount; i++) {
+      const angle = (i / cloudCount) * Math.PI * 2;
       const radius = 165 + (i % 3) * 75;
       const y = 56 + (i % 4) * 11;
-      cloud.position.set(100 + Math.cos(angle) * radius, y, Math.sin(angle) * radius);
+      const speed = 0.008 + (i % 3) * 0.004;
 
-      const puffSpecs = [
-        [-6.5, -0.5, 0, 5.5],
-        [0, 2.2, 0.5, 7.6],
-        [6.8, -0.2, -0.4, 5.8],
-        [-2.8, 0.8, -2.5, 5.2],
-        [3.2, 0.6, 2.2, 5.0],
-      ];
       for (const [px, py, pz, pr] of puffSpecs) {
-        const puff = new THREE.Mesh(new THREE.SphereGeometry(pr, 12, 10), cloudMat);
-        puff.position.set(px, py, pz);
-        puff.scale.set(1.22, 0.72, 0.95);
-        cloud.add(puff);
+        dummy.position.set(px, py, pz);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(pr * 1.22, pr * 0.72, pr * 0.95);
+        dummy.updateMatrix();
+        inst.setMatrixAt(idx, dummy.matrix);
+
+        orbitData[idx * 4 + 0] = angle;
+        orbitData[idx * 4 + 1] = radius;
+        orbitData[idx * 4 + 2] = y;
+        orbitData[idx * 4 + 3] = speed;
+        idx++;
       }
-      cloud.userData = { angle, radius, y, speed: 0.008 + (i % 3) * 0.004 };
-      this.group.add(cloud);
-      this.clouds.push(cloud);
     }
+
+    geo.setAttribute('aOrbit', new THREE.InstancedBufferAttribute(orbitData, 4));
+    inst.instanceMatrix.needsUpdate = true;
+    this.group.add(inst);
   }
 
   update(dt) {
     for (const tl of this.trafficLights) {
       tl.update(dt);
     }
-    if (this.clouds) {
-      for (const c of this.clouds) {
-        c.userData.angle += dt * c.userData.speed;
-        c.position.x = 100 + Math.cos(c.userData.angle) * c.userData.radius;
-        c.position.z = Math.sin(c.userData.angle) * c.userData.radius;
-      }
-    }
+    // Single uniform update drives all 90 cloud puffs on the GPU!
+    this.cloudTimeUniform.value += dt;
   }
 }

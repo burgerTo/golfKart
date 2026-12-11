@@ -87,10 +87,28 @@ export class TrafficManager {
     this.darkTrimMat = createToyMaterial(0x1f2937, { roughness: 0.75 });
     this.glassMat = createGlassMaterial(0x1d3f5e, 0.86);
 
+    // Shared geometries across all 12 NPC vehicles
+    this.wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.28, 12);
+    this.rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.30, 10);
+    this.mirrorGeo = new THREE.SphereGeometry(0.11, 8, 6);
+    this.headlightGeo = createRoundedBoxGeometry(0.38, 0.20, 0.10, 0.06, 2);
+    this.taillightGeo = createRoundedBoxGeometry(0.42, 0.20, 0.10, 0.06, 2);
+
+    // Reusable scratch objects (zero per-frame allocations)
+    this._sampleFrame = {
+      s: 0,
+      pos: new THREE.Vector3(),
+      tangent: new THREE.Vector3(),
+      right: new THREE.Vector3(),
+      curvature: 0,
+    };
+    this._ordered = [];
+
     for (let i = 0; i < NPC_STYLES.length; i++) {
       const style = NPC_STYLES[i];
       const car = this.createNpcCar(style, i, false);
       this.cars.push(car);
+      this._ordered.push(car);
       this.scene.add(car.mesh);
     }
 
@@ -171,23 +189,20 @@ export class TrafficManager {
       sWin.position.set(sx * (style.w * 0.42), cabin.position.y + 0.02, cabinZ);
       mesh.add(sWin);
 
-      const mirror = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), bodyMat);
+      const mirror = new THREE.Mesh(this.mirrorGeo, bodyMat);
       mirror.scale.set(1.25, 0.8, 0.9);
       mirror.position.set(sx * (style.w * 0.54), lowerH + 0.32, cabinZ + cabinL * 0.42);
       mesh.add(mirror);
     }
 
-    // Chunky rounded spinning wheels with bright alloy rims
-    const wheelGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.28, 16);
-    const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.30, 14);
+    // Chunky rounded spinning wheels with bright alloy rims (shared geometries)
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const wGroup = new THREE.Group();
         wGroup.position.set(sx * (style.w * 0.49), 0.38, sz * (style.l * 0.31));
-        const tire = new THREE.Mesh(wheelGeo, this.tireMat);
+        const tire = new THREE.Mesh(this.wheelGeo, this.tireMat);
         tire.rotation.z = Math.PI / 2;
-        tire.castShadow = true;
-        const rim = new THREE.Mesh(rimGeo, this.rimMat);
+        const rim = new THREE.Mesh(this.rimGeo, this.rimMat);
         rim.rotation.z = Math.PI / 2;
         wGroup.add(tire, rim);
         mesh.add(wGroup);
@@ -211,7 +226,7 @@ export class TrafficManager {
       roughness: 0.15,
     });
     for (const sx of [-1, 1]) {
-      const hl = new THREE.Mesh(createRoundedBoxGeometry(0.38, 0.20, 0.10, 0.06, 2), headMat);
+      const hl = new THREE.Mesh(this.headlightGeo, headMat);
       hl.position.set(sx * (style.w * 0.33), 0.74, style.l / 2 + 0.01);
       mesh.add(hl);
     }
@@ -224,7 +239,7 @@ export class TrafficManager {
       roughness: 0.2,
     });
     for (const sx of [-1, 1]) {
-      const tl = new THREE.Mesh(createRoundedBoxGeometry(0.42, 0.20, 0.10, 0.06, 2), tailMat);
+      const tl = new THREE.Mesh(this.taillightGeo, tailMat);
       tl.position.set(sx * (style.w * 0.33), 0.74, -style.l / 2 - 0.01);
       mesh.add(tl);
     }
@@ -234,6 +249,7 @@ export class TrafficManager {
     const rageSprite = new THREE.Sprite(spriteMat);
     rageSprite.scale.set(2.4, 1.2, 1);
     rageSprite.position.set(0, style.h + 1.35, 0);
+    rageSprite.visible = false;
     mesh.add(rageSprite);
 
     return {
@@ -323,9 +339,12 @@ export class TrafficManager {
   }
 
   syncMesh(car) {
-    const frame = this.track.sampleAt(car.s);
-    const pos = frame.pos.clone().addScaledVector(frame.right, car.d);
-    car.mesh.position.set(pos.x, 0, pos.z);
+    const frame = this.track.sampleAt(car.s, this._sampleFrame);
+    car.mesh.position.set(
+      frame.pos.x + frame.right.x * car.d,
+      0,
+      frame.pos.z + frame.right.z * car.d
+    );
     const baseYaw = Math.atan2(frame.tangent.x, frame.tangent.z);
     car.mesh.rotation.y = car.isOncoming ? baseYaw + Math.PI : baseYaw;
   }
@@ -333,6 +352,7 @@ export class TrafficManager {
   update(dt, player, callbacks) {
     let trappedCount = 0;
     let closestBehindDist = Infinity;
+    const now = performance.now();
 
     // 1. Update Gegenverkehr (Oncoming Traffic in left lane)
     for (const car of this.oncomingCars) {
@@ -406,16 +426,17 @@ export class TrafficManager {
         if (callbacks?.onOncomingNearMiss) callbacks.onOncomingNearMiss(car);
       }
 
-      const flashPulse = Math.sin(performance.now() * 0.026 + car.id) > 0;
+      const flashPulse = Math.sin(now * 0.026 + car.id) > 0;
       car.headMat.emissiveIntensity = car.isFlashing && flashPulse ? 5.0 : 2.1;
       car.tailMat.emissiveIntensity = 0.55;
 
       if (car.rage > 0.3) {
+        car.rageSprite.visible = true;
         car.rageSprite.material.opacity = Math.min(1, car.rage);
         car.rageSprite.material.map = this.honkTex;
-        car.rageSprite.position.y = car.style.h + 1.35 + Math.sin(performance.now() * 0.014 + car.id) * 0.16;
+        car.rageSprite.position.y = car.style.h + 1.35 + Math.sin(now * 0.014 + car.id) * 0.16;
       } else {
-        car.rageSprite.material.opacity = 0;
+        car.rageSprite.visible = false;
       }
 
       this.syncMesh(car);
@@ -557,9 +578,11 @@ export class TrafficManager {
 
     // 3. Hard Anti-Overlap Separation Pass (guarantees crisp bumper-to-bumper Stau with ZERO overlapping!)
     // Sort pursuing cars from front-most (smallest signed dist behind player) to rear-most
-    const ordered = [...this.cars].sort(
-      (a, b) => this.track.signedDistanceS(a.s, player.s) - this.track.signedDistanceS(b.s, player.s)
-    );
+    for (const car of this.cars) {
+      car._sortDist = this.track.signedDistanceS(car.s, player.s);
+    }
+    const ordered = this._ordered;
+    ordered.sort((a, b) => a._sortDist - b._sortDist);
 
     // First, prevent any NPC from clipping into the player's Golf Plus rear bumper
     for (const car of ordered) {
@@ -606,16 +629,17 @@ export class TrafficManager {
         if (updatedDist > stauLengthMeters) stauLengthMeters = updatedDist;
       }
 
-      const flashPulse = Math.sin(performance.now() * 0.022 + car.id) > 0;
+      const flashPulse = Math.sin(now * 0.022 + car.id) > 0;
       car.headMat.emissiveIntensity = car.isFlashing && flashPulse ? 4.4 : 0.75;
       car.tailMat.emissiveIntensity = car.isBlocked ? 2.6 : 0.45;
 
       if (car.rage > 0.25) {
+        car.rageSprite.visible = true;
         car.rageSprite.material.opacity = Math.min(1, car.rage);
         car.rageSprite.material.map = car.honkCooldown > 1.4 ? this.honkTex : this.rageTex;
-        car.rageSprite.position.y = car.style.h + 1.35 + Math.sin(performance.now() * 0.012 + car.id) * 0.16;
+        car.rageSprite.position.y = car.style.h + 1.35 + Math.sin(now * 0.012 + car.id) * 0.16;
       } else {
-        car.rageSprite.material.opacity = 0;
+        car.rageSprite.visible = false;
       }
 
       this.syncMesh(car);

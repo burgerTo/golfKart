@@ -47,9 +47,78 @@ export class HudController {
 
     this.rearviewCanvas = document.getElementById('rearview-canvas');
     this.rvCtx = this.rearviewCanvas.getContext('2d');
+    this.rvBgCanvas = this.createRearviewBackground();
+    this.rvTimer = 0;
+
+    // Dirty-check cache so we never thrash the DOM when values are unchanged
+    this._cache = {
+      score: -1,
+      multLabel: '',
+      multHot: null,
+      stauText: '',
+      secs: -1,
+      spd: -1,
+      leftLit: null,
+      rightLit: null,
+      umbrella: null,
+      chipsHtml: '',
+      zoneText: null,
+      zoneProgress: null,
+      zoneBarClass: null,
+    };
 
     this.moodTimer = 0;
     this.refreshStartHighscore();
+  }
+
+  createRearviewBackground() {
+    const w = this.rearviewCanvas.width;
+    const h = this.rearviewCanvas.height;
+    const bg = document.createElement('canvas');
+    bg.width = w;
+    bg.height = h;
+    const ctx = bg.getContext('2d');
+
+    const maxDist = 65;
+    const topY = 18;
+    const roadLeft = 30;
+    const roadRight = w - 34;
+    const roadW = roadRight - roadLeft;
+    const mapY = (dist) => topY + (dist / maxDist) * (h - topY - 4);
+
+    ctx.fillStyle = '#256029';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#334155';
+    ctx.fillRect(roadLeft, 0, roadW, h);
+
+    // Edge lines
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(roadLeft + 2, 0, 2, h);
+    ctx.fillRect(roadRight - 4, 0, 2, h);
+
+    // Dashed center line
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+    ctx.setLineDash([6, 6]);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(roadLeft + roadW / 2, 0);
+    ctx.lineTo(roadLeft + roadW / 2, h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Crisp distance scale ticks (20m, 40m, 60m) on the right edge
+    ctx.font = '700 9px sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (const m of [20, 40, 60]) {
+      const ty = mapY(m);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fillRect(roadLeft + 4, ty, roadW - 8, 1);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillText(`${m}m`, roadRight + 4, ty);
+    }
+
+    return bg;
   }
 
   getHighscore() {
@@ -131,6 +200,19 @@ export class HudController {
   }
 
   setZoneBanner(text, progress = null, barClass = '') {
+    const c = this._cache;
+    const roundedPct =
+      progress === null || progress === undefined
+        ? null
+        : Math.round(Math.max(0, Math.min(1, progress)) * 200) / 200;
+
+    if (text === c.zoneText && roundedPct === c.zoneProgress && barClass === c.zoneBarClass) {
+      return;
+    }
+    c.zoneText = text;
+    c.zoneProgress = roundedPct;
+    c.zoneBarClass = barClass;
+
     if (!text) {
       this.elZoneBanner.classList.add('hidden');
       this.elZoneProgressTrack.classList.add('hidden');
@@ -139,17 +221,18 @@ export class HudController {
     this.elZoneBannerText.textContent = text;
     this.elZoneBanner.classList.remove('hidden');
 
-    if (progress === null || progress === undefined) {
+    if (roundedPct === null) {
       this.elZoneProgressTrack.classList.add('hidden');
     } else {
-      const pct = Math.max(0, Math.min(1, progress)) * 100;
       this.elZoneProgressTrack.classList.remove('hidden');
-      this.elZoneProgressFill.style.width = `${pct.toFixed(1)}%`;
+      this.elZoneProgressFill.style.transform = `scaleX(${roundedPct})`;
       this.elZoneProgressFill.className = `zone-progress-fill ${barClass}`.trim();
     }
   }
 
   update(dt, state) {
+    const c = this._cache;
+
     if (this.moodTimer > 0) {
       this.moodTimer -= dt;
       if (this.moodTimer <= 0) {
@@ -157,50 +240,87 @@ export class HudController {
       }
     }
 
-    this.elScore.textContent = Math.floor(state.score).toLocaleString('de-DE');
+    const scoreInt = Math.floor(state.score);
+    if (scoreInt !== c.score) {
+      c.score = scoreInt;
+      this.elScore.textContent = scoreInt.toLocaleString('de-DE');
+    }
+
     const multLabel = state.hazardActive
       ? `⚠️ FIEBER ×${state.effectiveMultiplier}`
       : `STAU ×${state.multiplier}`;
-    this.elMultiplier.textContent = multLabel;
-    this.elMultiplier.classList.toggle('hot', state.effectiveMultiplier >= 3 || state.hazardActive);
+    if (multLabel !== c.multLabel) {
+      c.multLabel = multLabel;
+      this.elMultiplier.textContent = multLabel;
+    }
+    const multHot = state.effectiveMultiplier >= 3 || state.hazardActive;
+    if (multHot !== c.multHot) {
+      c.multHot = multHot;
+      this.elMultiplier.classList.toggle('hot', multHot);
+    }
 
     const carWord = state.trappedCount === 1 ? 'Auto' : 'Autos';
-    this.elStau.textContent =
+    const stauText =
       state.trappedCount > 0 && state.stauLengthMeters > 0
         ? `Stau: ${state.trappedCount} ${carWord} • ${state.stauLengthMeters} m`
         : `Stau: 0 Autos`;
+    if (stauText !== c.stauText) {
+      c.stauText = stauText;
+      this.elStau.textContent = stauText;
+    }
 
     const secs = Math.max(0, Math.ceil(state.timeLeft));
-    const mm = String(Math.floor(secs / 60)).padStart(2, '0');
-    const ss = String(secs % 60).padStart(2, '0');
-    this.elTimer.textContent = `${mm}:${ss}`;
-    this.elTimer.classList.toggle('urgent', secs <= 15);
+    if (secs !== c.secs) {
+      c.secs = secs;
+      const mm = String(Math.floor(secs / 60)).padStart(2, '0');
+      const ss = String(secs % 60).padStart(2, '0');
+      this.elTimer.textContent = `${mm}:${ss}`;
+      this.elTimer.classList.toggle('urgent', secs <= 15);
+    }
 
     const spd = Math.round(state.speedKmh);
-    this.elSpeed.textContent = String(spd);
-    this.elSpeedBar.style.width = `${Math.min(100, (spd / 60) * 100)}%`;
+    if (spd !== c.spd) {
+      c.spd = spd;
+      this.elSpeed.textContent = String(spd);
+      this.elSpeedBar.style.transform = `scaleX(${Math.min(1, spd / 60)})`;
+    }
 
     const leftLit = (state.hazardActive && state.hazardFlashOn) || (state.blinker === 'left' && state.blinkPhaseOn);
     const rightLit = (state.hazardActive && state.hazardFlashOn) || (state.blinker === 'right' && state.blinkPhaseOn);
-    this.elBlinkLeft.classList.toggle('lit', leftLit);
-    this.elBlinkRight.classList.toggle('lit', rightLit);
-    this.elUmbrella.classList.toggle('active', state.umbrellaActive);
-
-    // Active status chips
-    const chips = [];
-    if (state.hazardActive) {
-      chips.push({ text: `⚠️ Warnblinker-Fieber (${Math.ceil(state.hazardFeverTimer)}s)`, cls: 'fever' });
+    if (leftLit !== c.leftLit) {
+      c.leftLit = leftLit;
+      this.elBlinkLeft.classList.toggle('lit', leftLit);
     }
-    if (state.isCenterLine) chips.push({ text: '🛣️ Mittelspur-Schleicher', cls: '' });
-    if (state.isDauerblinker) chips.push({ text: '💡 Dauerblinker aktiv', cls: '' });
-    if (state.inSnailZone) chips.push({ text: '🐌 Schleich-Kurve (<15 km/h)', cls: '' });
-    if (state.umbrellaActive) chips.push({ text: '☂️ Regenschirm-Bremse!', cls: '' });
+    if (rightLit !== c.rightLit) {
+      c.rightLit = rightLit;
+      this.elBlinkRight.classList.toggle('lit', rightLit);
+    }
+    if (state.umbrellaActive !== c.umbrella) {
+      c.umbrella = state.umbrellaActive;
+      this.elUmbrella.classList.toggle('active', state.umbrellaActive);
+    }
 
-    this.elStatusChips.innerHTML = chips
-      .map((c) => `<div class="status-chip ${c.cls}">${c.text}</div>`)
-      .join('');
+    // Active status chips — only rebuild DOM when the markup actually changes!
+    let chipsHtml = '';
+    if (state.hazardActive) {
+      chipsHtml += `<div class="status-chip fever">⚠️ Warnblinker-Fieber (${Math.ceil(state.hazardFeverTimer)}s)</div>`;
+    }
+    if (state.isCenterLine) chipsHtml += '<div class="status-chip">🛣️ Mittelspur-Schleicher</div>';
+    if (state.isDauerblinker) chipsHtml += '<div class="status-chip">💡 Dauerblinker aktiv</div>';
+    if (state.inSnailZone) chipsHtml += '<div class="status-chip">🐌 Schleich-Kurve (&lt;15 km/h)</div>';
+    if (state.umbrellaActive) chipsHtml += '<div class="status-chip">☂️ Regenschirm-Bremse!</div>';
 
-    this.drawRearviewMirror(state.player, state.trafficCars, state.track, state.stauLengthMeters || 0);
+    if (chipsHtml !== c.chipsHtml) {
+      c.chipsHtml = chipsHtml;
+      this.elStatusChips.innerHTML = chipsHtml;
+    }
+
+    // Throttle 2D rearview mirror redraws to 20 FPS (plenty smooth, 3× less canvas work)
+    this.rvTimer += dt;
+    if (this.rvTimer >= 0.05) {
+      this.rvTimer = 0;
+      this.drawRearviewMirror(state.player, state.trafficCars, state.track, state.stauLengthMeters || 0);
+    }
   }
 
   drawRearviewMirror(player, cars, track, stauLengthMeters = 0) {
@@ -208,49 +328,18 @@ export class HudController {
     const w = this.rearviewCanvas.width;
     const h = this.rearviewCanvas.height;
 
-    ctx.clearRect(0, 0, w, h);
+    // Blit pre-rendered static road & scale ticks in 1 fast call
+    ctx.drawImage(this.rvBgCanvas, 0, 0);
 
-    // Road background inside rearview mirror (65m sightline so full 6-car Stau is visible!)
+    // Road geometry inside rearview mirror (65m sightline so full 6-car Stau is visible!)
     const maxDist = 65;
     const topY = 18;
     const roadLeft = 30;
     const roadRight = w - 34;
     const roadW = roadRight - roadLeft;
 
-    ctx.fillStyle = '#256029';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(roadLeft, 0, roadW, h);
-
-    // Edge lines
-    ctx.fillStyle = '#e2e8f0';
-    ctx.fillRect(roadLeft + 2, 0, 2, h);
-    ctx.fillRect(roadRight - 4, 0, 2, h);
-
-    // Dashed center line
-    ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-    ctx.setLineDash([6, 6]);
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(roadLeft + roadW / 2, 0);
-    ctx.lineTo(roadLeft + roadW / 2, h);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
     const mapX = (d) => roadLeft + ((d + HALF_ROAD) / (HALF_ROAD * 2)) * roadW;
     const mapY = (dist) => topY + (dist / maxDist) * (h - topY - 4);
-
-    // Crisp distance scale ticks (20m, 40m, 60m) on the right edge
-    ctx.font = '700 9px sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    for (const m of [20, 40, 60]) {
-      const ty = mapY(m);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.fillRect(roadLeft + 4, ty, roadW - 8, 1);
-      ctx.fillStyle = '#cbd5e1';
-      ctx.fillText(`${m}m`, roadRight + 4, ty);
-    }
 
     // Visual Stau-length bracket bar on the left side of the mirror!
     if (stauLengthMeters > 0) {
