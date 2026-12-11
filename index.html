@@ -91,21 +91,39 @@
             <button type="button" id="touch-blink-left" class="touch-mini-btn" aria-label="Blinker links">◀ 💡</button>
             <button type="button" id="touch-blink-right" class="touch-mini-btn" aria-label="Blinker rechts">💡 ▶</button>
           </div>
-          <div class="touch-steer-row">
-            <button type="button" id="touch-left" class="touch-btn touch-steer" aria-label="Links lenken">◀</button>
-            <button type="button" id="touch-right" class="touch-btn touch-steer" aria-label="Rechts lenken">▶</button>
+          <div id="touch-steer-pad" class="touch-steer-pad" role="slider" aria-label="Lenkung" aria-valuemin="-100" aria-valuemax="100" aria-valuenow="0">
+            <span class="steer-arrow steer-arrow-left" aria-hidden="true">◀</span>
+            <span class="steer-center-mark" aria-hidden="true"></span>
+            <span class="steer-arrow steer-arrow-right" aria-hidden="true">▶</span>
+            <div id="touch-steer-knob" class="touch-steer-knob" aria-hidden="true"></div>
           </div>
         </div>
 
         <div class="touch-right-cluster">
-          <button type="button" id="touch-autogas" class="touch-autogas-pill active" aria-label="Auto-Gas umschalten">⚡ Auto-Gas: AN</button>
-          <div class="touch-action-row">
-            <button type="button" id="touch-brake" class="touch-btn touch-pedal touch-brake" aria-label="Bremsen">BREMSE</button>
+          <div class="touch-right-row">
             <button type="button" id="touch-umbrella" class="touch-btn touch-umbrella" aria-label="Regenschirm-Bremse">
               <span class="touch-umbrella-icon">☂️</span>
               <span class="touch-umbrella-label">SCHIRM</span>
             </button>
-            <button type="button" id="touch-gas" class="touch-btn touch-pedal touch-gas" aria-label="Gas geben">GAS</button>
+
+            <div class="touch-tempomat-wrap">
+              <div class="tempomat-header">
+                <span class="tempomat-title">TEMPOMAT</span>
+                <span id="touch-tempomat-val" class="tempomat-val">40</span>
+              </div>
+              <div id="touch-tempomat" class="touch-tempomat-track" role="slider" aria-label="Tempomat Geschwindigkeit" aria-valuemin="0" aria-valuemax="56" aria-valuenow="40">
+                <div class="tempomat-fill-clip">
+                  <div id="touch-tempomat-fill" class="tempomat-fill"></div>
+                </div>
+                <div class="tempomat-marks" aria-hidden="true">
+                  <span class="tempomat-mark mark-max" style="bottom: 100%"><em>56</em></span>
+                  <span class="tempomat-mark mark-stau" style="bottom: 62.5%"><em>35</em></span>
+                  <span class="tempomat-mark mark-snail" style="bottom: 21.4%"><em>12</em></span>
+                  <span class="tempomat-mark mark-stop" style="bottom: 0%"><em>STOP</em></span>
+                </div>
+                <div id="touch-tempomat-thumb" class="tempomat-thumb" aria-hidden="true"></div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -147,10 +165,10 @@
           <span><kbd>M</kbd> Ton</span>
         </div>
         <div class="controls-bar controls-mobile">
-          <span>◀ ▶ Lenken</span>
-          <span>⚡ Auto-Gas an</span>
+          <span>◀ ● ▶ Lenk-Pad</span>
+          <span>🎚️ Tempomat</span>
           <span>☂️ Schirm-Bremse</span>
-          <span>💡 Blinker antippen</span>
+          <span>💡 Blinker</span>
         </div>
 
         <div class="highscore-line" id="start-highscore">Bestwert: 0 Punkte</div>

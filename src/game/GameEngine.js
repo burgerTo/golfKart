@@ -261,6 +261,7 @@ export class GameEngine {
         this.player.umbrellaShockCooldown = 3.5;
         this.stats.umbrellaShocks++;
         this.sound.playHorn(0.95);
+        this.touch.vibrate([18, 25, 28]);
         this.awardPoints(150, 'BREMS-SCHOCK!', 'blue', '☂️', 'big');
       }
     }
@@ -269,7 +270,7 @@ export class GameEngine {
   startGame() {
     this.sound.init();
     this.sound.stopMusic();
-    this.touch.resetAll();
+    this.touch.resetForNewRun();
     this.touch.requestImmersiveLandscape();
     this.resetRunState();
     this.mode = 'countdown';
@@ -336,28 +337,40 @@ export class GameEngine {
   updatePlayerControls(dt) {
     const p = this.player;
     const t = this.touch.state;
-    const autoGas = this.touch.isTouchDevice && t.autoGas && !t.brake && !t.umbrella;
-    const gas = this.keys.has('ArrowUp') || this.keys.has('KeyW') || t.gas || autoGas;
-    const brake = this.keys.has('ArrowDown') || this.keys.has('KeyS') || t.brake;
-    const left = this.keys.has('ArrowLeft') || this.keys.has('KeyA') || t.left;
-    const right = this.keys.has('ArrowRight') || this.keys.has('KeyD') || t.right;
+    const keyGas = this.keys.has('ArrowUp') || this.keys.has('KeyW');
+    const keyBrake = this.keys.has('ArrowDown') || this.keys.has('KeyS');
+    const keyLeft = this.keys.has('ArrowLeft') || this.keys.has('KeyA');
+    const keyRight = this.keys.has('ArrowRight') || this.keys.has('KeyD');
     const umbrella = this.keys.has('Space') || t.umbrella;
 
-    p.steerInput = (right ? 1 : 0) - (left ? 1 : 0);
-    p.isBraking = brake;
+    const keySteer = (keyRight ? 1 : 0) - (keyLeft ? 1 : 0);
+    p.steerInput = Math.abs(t.steer) > 0.001 ? t.steer : keySteer;
     p.umbrellaActive = umbrella;
+    p.isBraking = keyBrake;
 
     const maxSpeed = 56; // Cozy Golf Plus top speed (km/h)
 
     if (umbrella) {
-      // Dramatic Umbrella Airbrake!
+      // Dramatic Umbrella Airbrake! (Temporarily overrides Tempomat; auto-resumes on release)
       p.speedKmh = Math.max(0, p.speedKmh - 64 * dt);
-    } else if (gas) {
+    } else if (keyGas) {
       p.speedKmh = Math.min(maxSpeed, p.speedKmh + 28 * dt);
-    } else if (brake) {
+    } else if (keyBrake) {
       p.speedKmh = Math.max(-10, p.speedKmh - 42 * dt);
+    } else if (this.touch.isTouchDevice) {
+      // Mobile Tempomat: smoothly accelerate or brake toward target speed
+      const target = Math.max(0, Math.min(maxSpeed, t.targetSpeedKmh));
+      const diff = target - p.speedKmh;
+      if (diff > 0.15) {
+        p.speedKmh = Math.min(target, p.speedKmh + 28 * dt);
+      } else if (diff < -0.15) {
+        p.speedKmh = Math.max(target, p.speedKmh - 36 * dt);
+        if (diff < -3.0) p.isBraking = true;
+      } else {
+        p.speedKmh = target;
+      }
     } else {
-      // Gentle Sunday-driver coasting
+      // Gentle Sunday-driver coasting (desktop)
       if (p.speedKmh > 0) p.speedKmh = Math.max(0, p.speedKmh - 11 * dt);
       else if (p.speedKmh < 0) p.speedKmh = Math.min(0, p.speedKmh + 18 * dt);
     }
@@ -423,6 +436,7 @@ export class GameEngine {
         this.kart.triggerBumpWobble();
         this.sound.playCartoonBump();
         this.sound.playHorn(car.style.hornPitch);
+        this.touch.vibrate([35, 25, 45]);
         this.applyPenalty(150, 'BLECHSCHADEN!', '😵');
       },
       onOncomingNearMiss: () => {
@@ -578,16 +592,16 @@ export class GameEngine {
 
   updateCamera(dt) {
     if (this.mode === 'title' || this.mode === 'results') {
-      // Celebratory orbit around the VW Golf Plus & yellow umbrella!
+      // Celebratory close-up orbit showcasing the VW Golf Plus, driver likeness & yellow umbrella!
       this.titleAngle += dt * 0.42;
       const center = this.kart.root.position;
-      const dist = 8.4;
+      const dist = 6.8;
       this.camera.position.set(
         center.x + Math.sin(this.titleAngle) * dist,
-        center.y + 3.4,
+        center.y + 2.95,
         center.z + Math.cos(this.titleAngle) * dist
       );
-      this.camera.lookAt(center.x, center.y + 1.6, center.z);
+      this.camera.lookAt(center.x, center.y + 1.78, center.z);
       return;
     }
 
@@ -657,7 +671,7 @@ export class GameEngine {
       if (this.timeLeft <= 0) {
         this.timeLeft = 0;
         this.mode = 'results';
-        this.touch.resetAll();
+        this.touch.resetActiveTouches();
         this.sound.stopMusic();
         this.sound.updateEngine(0, false);
         this.sound.playBonus('big');
